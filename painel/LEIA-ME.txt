@@ -1,0 +1,30 @@
+PAINEL DO ESTRATEGISTA — ATKAFK Muse
+====================================
+
+Pra que serve
+-------------
+A ponte JSON do mod ja existia, mas mandar missao editando arquivo na mao
+na pausa da live nao rola. Este painel resolve:
+
+- mostra o estado do personagem ao vivo (vida, fome, flechas, ameacas,
+  posicao, distancia da base) lendo config/automine-state.json;
+- manda missao com um comando: caca / explora / volta / parado / auto
+  (escreve config/automine-mission.json — a sobrevivencia continua
+  mandando mais que a missao: vida baixa com ameaca perto = fuga);
+- grava a caixa-preta da sessao em logs/ e gera um relatorio .md ao
+  sair: tempo por estado, vida minima, distancia, danos, alertas,
+  possivel travamento e onde morreu, se morrer. Manda o relatorio pro
+  Muse que ele ajusta o cerebro na proxima iteracao.
+
+Como usar
+---------
+1. Coloca o JAR do ATKAFK Muse na pasta mods/ e entra no mundo.
+2. Aperta J pra ligar o autoplay.
+3. Da dois cliques em ABRIR-PAINEL.bat (precisa de Python 3 instalado;
+   se nao tiver, python.org — marca "Add python.exe to PATH").
+   Ele acha o %APPDATA%\.minecraft\config sozinho. Se o teu Minecraft
+   fica em outra pasta (launcher alternativo/instancia), roda:
+     python painel_estrategista.py --config "C:\caminho\da\.minecraft"
+4. Digita os comandos no painel. "sair" encerra e grava o relatorio.
+
+Testar sem jogo:  python painel_estrategista.py --simular

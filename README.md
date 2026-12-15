@@ -80,6 +80,17 @@ no objetivo, mas **não cancela a sobrevivência**: vida baixa com ameaça
 perto continua sendo fuga, mesmo com missão de caçar. Leitura/escrita
 rodam fora da thread do jogo.
 
+### Painel do Estrategista
+
+Em `painel/` há um painel em Python sem dependências para usar a ponte
+sem editar JSON na mão: dois cliques em `painel/ABRIR-PAINEL.bat` (ou
+`python painel/painel_estrategista.py`). Ele localiza o
+`.minecraft/config`, mostra o estado ao vivo, manda missão com um
+comando (`caca`, `explora`, `volta`, `parado`, `auto`) e grava a
+caixa-preta da sessão, gerando um relatório `.md` ao sair com tempo por
+estado, vida mínima, danos, alertas e onde morreu. Detalhes em
+`painel/LEIA-ME.txt`.
+
 ## Segurança (diferenças para o original)
 
 - Autoplay **não nasce ligado**, nem no cliente nem no servidor.

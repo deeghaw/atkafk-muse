@@ -1,6 +1,9 @@
 package com.automine.AutoMineMod.client;
 
 import com.automine.AutoMineMod.AutoMineMod;
+import com.automine.AutoMineMod.brain.BrainState;
+import com.automine.AutoMineMod.brain.MissionGoal;
+import com.automine.AutoMineMod.brain.SurvivalPolicy;
 import com.automine.AutoMineMod.navigation.CameraSteering;
 import com.automine.AutoMineMod.navigation.StepResult;
 import com.automine.AutoMineMod.navigation.Targeting;
@@ -107,6 +110,15 @@ public class ClientAutoPlayManager {
     private int previousCombatSlot = -1;
     private boolean controlsActive = false;
 
+    // Cérebro por estados + ponte com o estrategista (versão Muse).
+    private final StrategistBridge bridge = new StrategistBridge();
+    private BrainState brainState = BrainState.IDLE;
+    private SurvivalPolicy.Input lastInput = null;
+    private Vec3 basePos = null;
+    private LivingEntity nearestThreatEntity = null;
+    private boolean retreating = false;
+    private int tickCounter = 0;
+
     public void tick(Minecraft client) {
         currentClient = client;
         LocalPlayer player = client.player;
@@ -117,10 +129,17 @@ public class ClientAutoPlayManager {
                 resetNavigationMemory();
                 currentTarget = null;
                 controlsActive = false;
+                brainState = BrainState.IDLE;
+                basePos = null;
             }
             return;
         }
+        if (!controlsActive) {
+            // Base padrão: onde o autoplay foi ligado.
+            basePos = player.position();
+        }
         controlsActive = true;
+        tickCounter++;
 
         if (!player.isAlive()) {
             releaseAllKeys(client);
@@ -149,21 +168,46 @@ public class ClientAutoPlayManager {
         urgentEscape = creeperThreat != null
             && ((!creeperFleeBlocked && creeperDist < CREEPER_DANGER_DIST) || forceEscapeTicks > 0);
 
+        // Cérebro: retrato do jogador -> estado. A missão externa
+        // influencia o objetivo, mas não cancela a sobrevivência.
+        ThreatScan scan = scanThreats(player);
+        nearestThreatEntity = scan.nearest();
+        StrategistBridge.Mission mission = bridge.mission();
+        SurvivalPolicy.Input inputNoTarget = buildInput(
+                player, scan, creeperDist, mission, false);
+        double huntRadius = SurvivalPolicy.huntRadius(inputNoTarget);
+
+        LivingEntity candidate = null;
         if (creeperThreat != null) {
-            currentTarget = creeperThreat;
+            candidate = creeperThreat;
         } else {
-            if (currentTarget != null && !isTargetValid(player, currentTarget)) {
-                currentTarget = null;
-            }
-            if (currentTarget == null) {
-                currentTarget = findBestTarget(player);
+            if (currentTarget != null && isTargetValid(player, currentTarget)
+                    && horizontalDist(player, currentTarget) <= huntRadius) {
+                candidate = currentTarget;
+            } else {
+                candidate = findBestTarget(player, huntRadius);
             }
             LivingEntity nearbyThreat = findNearestThreat(player);
-            if (nearbyThreat != null && (currentTarget == null
-                    || player.distanceToSqr(currentTarget) > DEFENSE_RADIUS * DEFENSE_RADIUS)) {
+            if (nearbyThreat != null && (candidate == null
+                    || player.distanceToSqr(candidate)
+                            > DEFENSE_RADIUS * DEFENSE_RADIUS)) {
                 if (usingBow) cancelDraw(client, player);
-                currentTarget = nearbyThreat;
+                candidate = nearbyThreat;
             }
+        }
+
+        lastInput = buildInput(player, scan, creeperDist, mission,
+                candidate != null && creeperThreat == null);
+        brainState = SurvivalPolicy.decide(lastInput);
+        retreating = brainState == BrainState.ESCAPE && creeperThreat == null;
+
+        switch (brainState) {
+            case HUNT, COMBAT, ESCAPE -> currentTarget = candidate;
+            default -> currentTarget =
+                    candidate != null
+                            && player.distanceToSqr(candidate)
+                                    <= ATTACK_RANGE * ATTACK_RANGE
+                            ? candidate : null;
         }
         resetTargetProgressIfNeeded();
         updateLastSafePos(player);
@@ -202,9 +246,19 @@ public class ClientAutoPlayManager {
 
         boolean swimming = player.isInWater();
 
-        Vec3 desiredDir = computeDesiredDir(player);
-        if (creeperThreat == null && currentTarget == null && !hasNearbyThreat(player)) {
-            desiredDir = explorationDirection(player);
+        Vec3 desiredDir;
+        if (creeperThreat != null || swimming) {
+            desiredDir = computeDesiredDir(player);
+        } else {
+            desiredDir = switch (brainState) {
+                case IDLE, RECOVER, EAT -> null;
+                case RETURN_BASE -> directionToBase(player, mission);
+                case ESCAPE -> fleeDirection(player);
+                case EXPLORE -> hasNearbyThreat(player)
+                        ? computeDesiredDir(player)
+                        : explorationDirection(player);
+                case HUNT, COMBAT -> computeDesiredDir(player);
+            };
         }
         Vec3 moveDir = pickMoveDir(player, desiredDir);
         if (moveDir != null && isNearUnsafeDrop(player, moveDir)) {
@@ -224,11 +278,137 @@ public class ClientAutoPlayManager {
 
         updateCameraAndApply(player, moveDir);
 
-        if (currentTarget != null) {
+        boolean mayFight = brainState == BrainState.COMBAT
+                || brainState == BrainState.HUNT
+                || brainState == BrainState.ESCAPE
+                || creeperThreat != null;
+        if (currentTarget != null && mayFight) {
             combatTick(client, player, currentTarget);
-        } else if (usingBow) {
+        } else if (usingBow && creeperThreat == null) {
             cancelDraw(client, player);
         }
+
+        if (tickCounter % 20 == 0) {
+            bridge.publish(new StrategistBridge.Snapshot(
+                    player.getX(), player.getY(), player.getZ(),
+                    player.getHealth(), player.getMaxHealth(),
+                    player.getFoodData().getFoodLevel(),
+                    player.getFoodData().getSaturationLevel(),
+                    lastInput.arrows(), lastInput.foodItems(),
+                    scan.count(),
+                    scan.nearest() == null ? -1
+                            : player.distanceTo(scan.nearest()),
+                    brainState,
+                    mission == null ? null : mission.goal(),
+                    lastInput.distanceToBase()));
+        }
+    }
+
+    private record ThreatScan(LivingEntity nearest, int count) {
+    }
+
+    private ThreatScan scanThreats(LocalPlayer player) {
+        AABB box = player.getBoundingBox().inflate(
+                SurvivalPolicy.THREAT_NEAR_DIST);
+        LivingEntity nearest = null;
+        double nearestDist = Double.MAX_VALUE;
+        int count = 0;
+        for (LivingEntity e : player.level().getEntitiesOfClass(
+                LivingEntity.class, box,
+                e -> e != player && e.isAlive() && e instanceof Enemy
+                        && !Targeting.isAquatic(e))) {
+            count++;
+            double d = player.distanceToSqr(e);
+            if (d < nearestDist) {
+                nearestDist = d;
+                nearest = e;
+            }
+        }
+        return new ThreatScan(nearest, count);
+    }
+
+    private SurvivalPolicy.Input buildInput(LocalPlayer player,
+            ThreatScan scan, double creeperDist,
+            StrategistBridge.Mission mission, boolean hasTarget) {
+        Vec3 base = baseTarget(mission);
+        double distanceToBase = base == null ? -1
+                : Math.hypot(player.getX() - base.x, player.getZ() - base.z);
+        return new SurvivalPolicy.Input(
+                player.getHealth(),
+                player.getMaxHealth(),
+                player.getFoodData().getFoodLevel(),
+                player.getFoodData().getSaturationLevel(),
+                countFoodItems(player),
+                countArrows(player),
+                hasBowInHotbar(player),
+                scan.nearest() == null ? -1
+                        : player.distanceTo(scan.nearest()),
+                scan.count(),
+                creeperThreat == null ? -1 : creeperDist,
+                hasTarget,
+                distanceToBase,
+                mission == null ? null : mission.goal());
+    }
+
+    /** Base da missão, se houver; senão, onde o autoplay foi ligado. */
+    private Vec3 baseTarget(StrategistBridge.Mission mission) {
+        if (mission != null && mission.hasBase()) {
+            return new Vec3(mission.baseX(), 0, mission.baseZ());
+        }
+        return basePos;
+    }
+
+    private Vec3 directionToBase(LocalPlayer player,
+            StrategistBridge.Mission mission) {
+        Vec3 base = baseTarget(mission);
+        if (base == null) return null;
+        Vec3 to = new Vec3(base.x - player.getX(), 0, base.z - player.getZ());
+        if (to.horizontalDistanceSqr()
+                <= SurvivalPolicy.BASE_ARRIVED_DIST
+                        * SurvivalPolicy.BASE_ARRIVED_DIST) {
+            return null;
+        }
+        return to.normalize();
+    }
+
+    private Vec3 fleeDirection(LocalPlayer player) {
+        if (nearestThreatEntity == null) return directionToBase(player, bridge.mission());
+        Vec3 away = player.position().subtract(nearestThreatEntity.position());
+        Vec3 flat = new Vec3(away.x, 0, away.z);
+        return flat.lengthSqr() > 1.0E-4 ? flat.normalize() : null;
+    }
+
+    private static double horizontalDist(LocalPlayer player, LivingEntity e) {
+        return Math.hypot(player.getX() - e.getX(), player.getZ() - e.getZ());
+    }
+
+    private int countArrows(LocalPlayer player) {
+        int total = 0;
+        for (int slot = 0; slot < player.getInventory().getContainerSize(); slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (stack.is(Items.ARROW)) total += stack.getCount();
+        }
+        return total;
+    }
+
+    private boolean hasBowInHotbar(LocalPlayer player) {
+        for (int slot = 0; slot < Math.min(9, player.getInventory().getContainerSize()); slot++) {
+            if (player.getInventory().getItem(slot).getItem() instanceof BowItem) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int countFoodItems(LocalPlayer player) {
+        int total = 0;
+        for (int slot = 0; slot < Math.min(9, player.getInventory().getContainerSize()); slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (!stack.isEmpty() && stack.get(DataComponents.FOOD) != null) {
+                total += stack.getCount();
+            }
+        }
+        return total;
     }
 
     private Vec3 bodyCenter(LivingEntity e) {
@@ -388,31 +568,68 @@ public class ClientAutoPlayManager {
             }
             return false;
         }
-        if (player.getFoodData().getFoodLevel() >= 18
+        boolean wantsEat = brainState == BrainState.EAT
+                || brainState == BrainState.RECOVER
+                || (lastInput != null && SurvivalPolicy.shouldEat(lastInput));
+        if (!wantsEat
             || shootStance || usingBow || urgentEscape
             || (creeperThreat != null
                 && player.distanceTo(creeperThreat) < CREEPER_FLEE_DISTANCE)) return false;
+        int slot = bestFoodSlot(player);
+        if (slot < 0 || !player.canEat(false)) return false;
+        previousCombatSlot = player.getInventory().getSelectedSlot();
+        player.getInventory().setSelectedSlot(slot);
+        client.options.keyUse.setDown(true);
+        if (client.gameMode != null) {
+            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+        } else {
+            player.startUsingItem(InteractionHand.MAIN_HAND);
+        }
+        if (player.isUsingItem()) {
+            eating = true;
+            weaponSwapGrace = WEAPON_SWAP_GRACE_TICKS;
+            return true;
+        }
+        player.getInventory().setSelectedSlot(previousCombatSlot);
+        previousCombatSlot = -1;
+        return false;
+    }
+
+    /** Melhor comida da hotbar por nutrição/saturação (política pura). */
+    private int bestFoodSlot(LocalPlayer player) {
+        boolean emergency = lastInput != null
+                && SurvivalPolicy.isEmergency(lastInput);
+        int best = -1;
+        double bestScore = Double.NEGATIVE_INFINITY;
         for (int slot = 0; slot < Math.min(9, player.getInventory().getContainerSize()); slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            if (!stack.isEmpty() && stack.get(DataComponents.FOOD) != null && player.canEat(false)) {
-                previousCombatSlot = player.getInventory().getSelectedSlot();
-                player.getInventory().setSelectedSlot(slot);
-                client.options.keyUse.setDown(true);
-                if (client.gameMode != null) {
-                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                } else {
-                    player.startUsingItem(InteractionHand.MAIN_HAND);
-                }
-                if (player.isUsingItem()) {
-                    eating = true;
-                    weaponSwapGrace = WEAPON_SWAP_GRACE_TICKS;
-                    return true;
-                }
-                player.getInventory().setSelectedSlot(previousCombatSlot);
-                previousCombatSlot = -1;
+            if (stack.isEmpty()) continue;
+            var food = stack.get(DataComponents.FOOD);
+            if (food == null) continue;
+            double score = SurvivalPolicy.foodScore(
+                    food.nutrition(), food.saturation(),
+                    isHarmfulFood(stack), isSpecialFood(stack), emergency);
+            if (score > bestScore) {
+                bestScore = score;
+                best = slot;
             }
         }
-        return false;
+        return best;
+    }
+
+    private boolean isHarmfulFood(ItemStack stack) {
+        return stack.is(Items.ROTTEN_FLESH)
+                || stack.is(Items.SPIDER_EYE)
+                || stack.is(Items.PUFFERFISH)
+                || stack.is(Items.POISONOUS_POTATO)
+                || stack.is(Items.CHICKEN);
+    }
+
+    private boolean isSpecialFood(ItemStack stack) {
+        return stack.is(Items.GOLDEN_APPLE)
+                || stack.is(Items.ENCHANTED_GOLDEN_APPLE)
+                || stack.is(Items.CHORUS_FRUIT)
+                || stack.is(Items.GOLDEN_CARROT);
     }
 
     private boolean hasNearbyThreat(LocalPlayer player) {
@@ -541,7 +758,8 @@ public class ClientAutoPlayManager {
             fwd = !nearTarget;
             boolean farAway = currentTarget != null
                     && player.distanceToSqr(currentTarget) >= SPRINT_DISTANCE_SQR;
-            sprint = farAway && player.onGround() && !swimming && !needJumpAhead;
+            sprint = (farAway || retreating) && player.onGround()
+                    && !swimming && !needJumpAhead;
         }
 
         if (jumpPulseTicks > 0) {
@@ -918,7 +1136,7 @@ public class ClientAutoPlayManager {
         }
     }
 
-    private LivingEntity findBestTarget(LocalPlayer player) {
+    private LivingEntity findBestTarget(LocalPlayer player, double maxRadius) {
         AABB box = Targeting.targetSearchBox(player);
 
         List<LivingEntity> list = player.level().getEntitiesOfClass(LivingEntity.class, box,
@@ -929,6 +1147,7 @@ public class ClientAutoPlayManager {
         double bestScore = Double.MAX_VALUE;
         for (LivingEntity e : list) {
             if (targetBlacklist.containsKey(e.getId())) continue;
+            if (horizontalDist(player, e) > maxRadius) continue;
             double d = player.distanceToSqr(e);
             double score = d;
             if (!hasClearShot(player, e)) score += 4.0;
@@ -1018,6 +1237,8 @@ public class ClientAutoPlayManager {
         }
         currentTarget = null;
         controlsActive = false;
+        brainState = BrainState.IDLE;
+        basePos = null;
         cooldown = 0;
         targetBlacklist.clear();
         resetNavigationMemory();

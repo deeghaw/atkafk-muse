@@ -26,11 +26,8 @@ public class AutoMineModClient implements ClientModInitializer {
                 CATEGORY
         ));
 
-        // create client manager and enable autoplay client-side for testing visuals
         clientAutoPlayManager = new ClientAutoPlayManager();
-        AutoMineMod.autoPlayEnabled = true;
-
-        // server->client networking receiver removed temporarily
+        // Autoplay nasce desligado; o jogador liga com a tecla J.
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (autoPlayKey.consumeClick()) {

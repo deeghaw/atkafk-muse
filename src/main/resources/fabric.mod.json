@@ -2,14 +2,15 @@
   "schemaVersion": 1,
   "id": "automine",
   "version": "${version}",
-  "name": "AutoMine Mod",
-  "description": "Mod de autoplay estilo RPG idle para Minecraft - combate automático contra monstros",
+  "name": "ATKAFK Muse",
+  "description": "Autoplay com cérebro por estados para Minecraft: caça, foge, come, volta pra base e aceita missão de um estrategista externo via JSON. Versão Muse do atkafk.",
   "authors": [
-    "AutoMine Dev"
+    "Rodrigo Marafon (deeghaw)",
+    "Muse"
   ],
   "contact": {
-    "homepage": "https://github.com/automine/automine-mod",
-    "sources": "https://github.com/automine/automine-mod"
+    "homepage": "https://github.com/deeghaw/atkafk",
+    "sources": "https://github.com/deeghaw/atkafk"
   },
   "license": "MIT",
   "environment": "*",

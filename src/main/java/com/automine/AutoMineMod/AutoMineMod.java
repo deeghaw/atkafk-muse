@@ -2,7 +2,6 @@ package com.automine.AutoMineMod;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-// networking receiver removed for now; keep server-side autoplay enabled for testing
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,36 +13,46 @@ public class AutoMineMod implements ModInitializer {
 
     public static final Identifier TARGET_SYNC = Identifier.fromNamespaceAndPath(MOD_ID, "target_sync");
 
+    /**
+     * Autoplay do cliente. Nasce DESLIGADO: quem liga é o jogador,
+     * com a tecla J. (No original nascia ligado "para testes".)
+     */
     public static boolean autoPlayEnabled = false;
+
+    /**
+     * Modo idle do servidor (spawnar monstro perto do jogador e conceder
+     * loot). DESLIGADO por padrão: só liga com
+     * {@code -Dautomine.serverIdle=true} nos argumentos da JVM.
+     * Em servidor com outras pessoas, isso afeta todo mundo — por isso
+     * não é o comportamento padrão da versão Muse.
+     */
+    public static final boolean SERVER_IDLE =
+            Boolean.getBoolean("automine.serverIdle");
+
     public static AutoPlayManager autoPlayManager;
 
     @Override
     public void onInitialize() {
-        LOGGER.info("AutoMine Mod está carregando...");
-
-        // register server tick handler
-        ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
-
-        // enable server-side autoplay by default for testing
-        autoPlayEnabled = true;
-        autoPlayManager = new AutoPlayManager();
-        LOGGER.info("AutoPlay ativado por padrão para testes.");
-
-        LOGGER.info("AutoMine Mod carregado com sucesso!");
+        LOGGER.info("ATKAFK Muse carregando...");
+        if (SERVER_IDLE) {
+            autoPlayManager = new AutoPlayManager();
+            ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
+            LOGGER.warn("Modo idle do servidor ATIVADO via "
+                    + "-Dautomine.serverIdle=true (spawn + loot para todos "
+                    + "os jogadores).");
+        }
+        LOGGER.info("ATKAFK Muse carregado. Autoplay desligado; "
+                + "pressione J no jogo para ligar.");
     }
 
     private void onServerTick(MinecraftServer server) {
-        if (autoPlayEnabled && autoPlayManager != null) {
+        if (autoPlayManager != null) {
             autoPlayManager.tick(server);
         }
     }
 
     public static void toggleAutoPlay(boolean enabled) {
         autoPlayEnabled = enabled;
-        if (enabled) {
-            LOGGER.info("AutoPlay ativado!");
-        } else {
-            LOGGER.info("AutoPlay desativado!");
-        }
+        LOGGER.info(enabled ? "AutoPlay ativado!" : "AutoPlay desativado!");
     }
 }

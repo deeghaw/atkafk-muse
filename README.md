@@ -1,17 +1,17 @@
-# AutoMine Mod
+# ATKAFK Muse
 
-Mod de autoplay estilo RPG idle para Minecraft 26.3 com Fabric API. O personagem explora, se alimenta e combate monstros sozinho.
+Versão do Muse do [atkafk](https://github.com/deeghaw/atkafk), o mod de
+autoplay do Rodrigo Marafon (deeghaw) para Minecraft com Fabric.
+Licença MIT, crédito ao projeto original — o código de reflexo
+(navegação, scanner de terreno, combate, arco anti-creeper) é dele;
+esta versão adiciona um **cérebro por estados**, uma **ponte para um
+estrategista externo** e correções de segurança.
 
-## Funcionalidades
-
-- **Combate Automático**: O personagem detecta monstros hostis em um raio de 32 blocos
-- **Movimento Inteligente**: Move-se automaticamente em direção aos monstros
-- **Ataque Automático**: Ataca monstros quando estiver em alcance
-- **Sobrevivência**: Usa comida disponível na hotbar quando a fome baixa
-- **Sobrevivência**: Prioriza segurança, alimentação e combate antes da exploração
-- **Exploração**: Escolhe direções seguras e continua andando quando a área está tranquila
-- **Sistema de Toggle**: Ativa/desativa o autoplay com a tecla K (padrão)
-- **Suporte Multiplayer**: Funciona em servidores e singleplayer
+O personagem explora, caça monstros, foge de creeper atirando de arco,
+come sozinho, recua quando está machucado e volta para a base quando
+os recursos acabam. Pensado para pausas de live: o mod cuida do reflexo
+em tempo real; um humano, script ou IA pode mandar a missão de alto
+nível por JSON, sem controlar tecla por tecla.
 
 ## Requisitos
 
@@ -20,113 +20,108 @@ Mod de autoplay estilo RPG idle para Minecraft 26.3 com Fabric API. O personagem
 - Fabric API 0.165.0+26.3+
 - Java 25+
 
-## Compilação
-
-### Pré-requisitos
-- JDK 25
-- Gradle (ou use o wrapper incluído)
-
-### Comandos de Compilação
-
-```powershell
-# Windows (PowerShell)
-.\gradlew.bat build
-
-# Linux/Mac
-./gradlew build
-```
-
-O arquivo JAR será gerado em `build/libs/`.
-
-## Instalação
-
-1. **Compile o mod**:
-   ```powershell
-   .\gradlew.bat build
-   ```
-
-2. **Copie o JAR**:
-   - O arquivo compilado estará em `build/libs/automine-1.1.0.jar`
-   - Copie este arquivo para a pasta `mods` da sua instalação Fabric
-
-3. **Instale as dependências**:
-   - Instale o [Fabric Loader 0.19.5+](https://fabricmc.net/use/) para Minecraft 26.3
-   - Instale o [Fabric API 0.165.0+26.3](https://modrinth.com/mod/fabric-api)
-
-4. **Inicie o jogo**:
-   - O mod será carregado automaticamente
-   - No jogo, pressione a tecla **K** para ativar/desativar o AutoPlay
-
-## Configuração
-
-### Controles Padrão
-- **Tecla K**: Ativar/Desativar AutoPlay
-
-### Configurações Avançadas
-Você pode modificar os seguintes valores no arquivo `AutoPlayManager.java`:
-
-- `Targeting.TARGET_RADIUS_HORIZONTAL`: Raio horizontal de busca por monstros (padrão: 48.0 blocos)
-- `Targeting.TARGET_RANGE_VERTICAL`: Faixa vertical de busca, acima/abaixo do jogador (padrão: 6.0 blocos) — evita engajar alvos no subsolo
-- `ATTACK_RANGE`: Alcance de ataque (padrão: 4.0 blocos)
-- `ATTACK_COOLDOWN`: Cooldown entre ataques em ticks (padrão: 10 ticks = 0.5 segundos)
-
 ## Uso
 
-1. Entre no mundo do Minecraft
-2. Pressione a tecla **K** para ativar o AutoPlay
-3. O personagem começará a explorar, comer e atacar monstros automaticamente
-4. Pressione **K** novamente para desativar
+1. Coloque o JAR em `mods/` e entre no mundo.
+2. Pressione **J** para ligar/desligar o autoplay. Ele **nasce
+   desligado**; a posição onde você ligar vira a "base" padrão.
+3. Para desligar na emergência, aperte **J** de novo — todas as teclas
+   são soltas.
 
-## Comportamento
+## Cérebro por estados
 
-- O mod detecta automaticamente monstros hostis (zumbis, esqueletos, etc.)
-- Move-se em direção ao monstro mais próximo
-- Ataca quando estiver em alcance
-- Mantém distância de creepers e evita quedas em buracos
-- Para automaticamente se não houver monstros nas proximidades
+A decisão saiu das condicionais soltas do tick e virou uma política
+pura e testável (`brain/SurvivalPolicy`), que escolhe um estado a
+partir de vida, fome, saturação, comida, flechas, ameaças e missão:
 
-## Desenvolvimento
+| Estado | Quando |
+|---|---|
+| `ESCAPE` | Creeper colado, vida crítica com ameaça perto, ou cercado machucado |
+| `RECOVER` | Machucado sem ameaça colada: para, come e espera a vida voltar |
+| `EAT` | Fome/vida pedem comida e nada está colado para interromper |
+| `COMBAT` | Ameaça perto: defesa própria, mesmo em missão pacífica |
+| `HUNT` | Caça ativa, com raio conforme os recursos (48 saudável, 20 cuidadoso, 8 só defesa) |
+| `EXPLORE` | Exploração com coleira: longe demais da base, volta |
+| `RETURN_BASE` | Recursos críticos, missão de voltar, ou coleira estourada |
+| `IDLE` | Parado (missão pediu, ou já chegou na base) |
 
-### Estrutura do Projeto
+Comida é escolhida da hotbar por nutrição + saturação, evitando carne
+podre/olho de aranha e itens especiais (maçã dourada, fruta do coro),
+salvo em emergência.
+
+## Ponte do estrategista (JSON)
+
+A cada ~20 ticks o cliente escreve `config/automine-state.json`:
+
+```json
+{
+  "x": 120.5, "y": 64.0, "z": -340.0,
+  "health": 18.0, "maxHealth": 20.0,
+  "food": 16, "saturation": 4.5,
+  "arrows": 23, "foodItems": 5,
+  "threatCount": 1, "nearestThreatDist": 11.2,
+  "state": "HUNT",
+  "mission": "HUNT",
+  "distanceToBase": 42.0
+}
 ```
-automine/
-├── src/
-│   ├── main/
-│   │   ├── java/
-│   │   │   └── com/automine/AutoMineMod/
-│   │   │       ├── AutoMineMod.java (classe principal)
-│   │   │       └── AutoPlayManager.java (lógica de combate)
-│   │   └── resources/
-│   │       ├── fabric.mod.json (metadados do mod)
-│   │       ├── automine.mixins.json (configuração de mixins)
-│   │       └── assets/
-│   │           └── automine/
-│   │               └── lang/
-│   │                   ├── en_us.json (inglês)
-│   │                   └── pt_br.json (português)
-│   └── client/
-│       └── java/
-│           └── com/automine/AutoMineMod/client/
-│               └── AutoMineModClient.java (keybinds)
-├── build.gradle (configuração do Gradle)
-├── gradle.properties (propriedades do projeto)
-└── settings.gradle (configuração do Gradle)
+
+E relê a missão opcional de `config/automine-mission.json`:
+
+```json
+{ "goal": "HUNT" }
+{ "goal": "EXPLORE" }
+{ "goal": "RETURN_BASE", "baseX": 120.5, "baseZ": -340.0 }
+{ "goal": "IDLE" }
 ```
 
-### Migração para 26.2
+Sem arquivo (ou com JSON inválido), roda no automático. A missão manda
+no objetivo, mas **não cancela a sobrevivência**: vida baixa com ameaça
+perto continua sendo fuga, mesmo com missão de caçar. Leitura/escrita
+rodam fora da thread do jogo.
 
-Este mod foi atualizado de Minecraft 1.21 (Yarn) para 26.2 (mappings oficiais Mojang). Principais mudanças:
+## Segurança (diferenças para o original)
 
-- Fabric Loom 1.17 com plugin `net.fabricmc.fabric-loom`
-- Sem Yarn mappings (jogo desofuscado)
-- Java 25 e Gradle 9.5.1
-- Source sets separados para código client (`src/client/java`)
-- API renomeada: `KeyBinding` → `KeyMapping`, `getWorld()` → `level()`, etc.
+- Autoplay **não nasce ligado**, nem no cliente nem no servidor.
+- O modo idle do servidor (spawnar zumbi perto do jogador e conceder
+  loot para todos) vem **desligado**. Para ligar, explicitamente:
+  `-Dautomine.serverIdle=true` nos argumentos da JVM. Em servidor com
+  outras pessoas isso afeta todo mundo — use só no seu mundo/servidor.
+- Removido o uso de `player.setScore()` como canal de sincronização.
+- Em servidor de terceiros, automação pode violar as regras do
+  servidor. Use em mundo local ou servidor seu.
+
+## Compilação e testes
+
+```bash
+./gradlew build   # JAR em build/libs/
+./gradlew test    # testes da SurvivalPolicy (JUnit 5)
+```
+
+No Windows, use `gradlew.bat`. Requer JDK 25.
+
+## Estrutura
+
+```
+src/main/java/com/automine/AutoMineMod/
+├── AutoMineMod.java          (inicialização; servidor idle atrás de flag)
+├── AutoPlayManager.java      (idle do servidor, desligado por padrão)
+├── brain/
+│   ├── BrainState.java       (estados do cérebro)
+│   ├── MissionGoal.java      (objetivo do estrategista)
+│   └── SurvivalPolicy.java   (decisão pura, testável sem o jogo)
+└── navigation/               (scanner de terreno, mira, câmera — original)
+src/client/java/com/automine/AutoMineMod/client/
+├── AutoMineModClient.java    (tecla J)
+├── ClientAutoPlayManager.java (reflexos + integração do cérebro)
+└── StrategistBridge.java     (ponte JSON estado/missão)
+src/test/java/.../brain/SurvivalPolicyTest.java
+```
+
+O mod id continua `automine` e os pacotes foram mantidos, para não
+quebrar compatibilidade desnecessariamente.
 
 ## Licença
 
-MIT License
-
-## Créditos
-
-Desenvolvido para a comunidade Minecraft Fabric
+MIT. Projeto original: [deeghaw/atkafk](https://github.com/deeghaw/atkafk)
+(Rodrigo Marafon). Esta versão: Muse, a pedido do Rodrigo.

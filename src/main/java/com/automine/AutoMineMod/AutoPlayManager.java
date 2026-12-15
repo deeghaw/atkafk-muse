@@ -67,12 +67,8 @@ public class AutoPlayManager {
             spawnCooldowns.put(pid, SPAWN_INTERVAL);
         }
 
-        try {
-            int tid = currentTarget != null ? currentTarget.getId() : -1;
-            player.setScore(tid);
-        } catch (Throwable t) {
-            AutoMineMod.LOGGER.debug("Failed to sync target id for {}: {}", player.getName().getString(), t.getMessage());
-        }
+        // (Versão Muse: removido o uso de player.setScore() como canal
+        // de sincronização de alvo; o cliente decide o próprio alvo.)
     }
 
     private boolean isTargetValid(ServerPlayer player, LivingEntity target) {

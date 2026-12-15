@@ -49,6 +49,33 @@ Comida é escolhida da hotbar por nutrição + saturação, evitando carne
 podre/olho de aranha e itens especiais (maçã dourada, fruta do coro),
 salvo em emergência.
 
+## Creeper: fugir reto e atirar de verdade
+
+Decisão pura em `brain/CreeperPolicy` (correção de 2026-12-15; antes o
+creeper só era detectado até 10 blocos e o tiro só começava aos 9,5 —
+janela de meio bloco, então ele só fugia, em zig-zag):
+
+- Com arco + flechas, detecta creeper até **20 blocos**; a partir de
+  **7,5 blocos** com linha de tiro livre, **para, mira e atira**,
+  repetindo até matar. A postura tem histerese (só abandona se o
+  creeper fechar para menos de 6 blocos) e atravessa o cooldown entre
+  flechas, sem alternar fugir/atirar.
+- Perto demais ou sem linha de tiro: **fuga em direção travada** por
+  ~1,5s (só recalcula se bloquear ou o creeper mudar de lado), com
+  sprint — nada de zig-zag.
+- Sem arco/flechas: foge em linha reta; se o creeper colar (≤3
+  blocos), bate uma vez e escapa.
+- Estado do cérebro (ESCAPE/RECOVER/EAT) não bloqueia o tiro.
+
+## Descarte de inúteis
+
+Sem ameaça por perto, sem comer e sem arco puxado, o bot joga fora do
+inventário, uma pilha a cada 2s: **carne podre, linha/teia, olho de
+aranha (inclusive fermentado) e ossos**. Farinha de osso fica (serve
+para farm). Em emergência, a última comida — mesmo podre — não é
+descartada. Desligável com `-Dautomine.dropJunk=false` nos argumentos
+da JVM.
+
 ## Ponte do estrategista (JSON)
 
 A cada ~20 ticks o cliente escreve `config/automine-state.json`:
@@ -94,9 +121,12 @@ estado, vida mínima, danos, alertas e onde morreu. Detalhes em
 ## Segurança (diferenças para o original)
 
 - Autoplay **não nasce ligado**, nem no cliente nem no servidor.
-- O modo idle do servidor (spawnar zumbi perto do jogador e conceder
-  loot para todos) vem **desligado**. Para ligar, explicitamente:
-  `-Dautomine.serverIdle=true` nos argumentos da JVM. Em servidor com
+- O modo idle do servidor vem **desligado**. Para ligar,
+  explicitamente: `-Dautomine.serverIdle=true` nos argumentos da JVM.
+  Mesmo ligado, ele **não spawna mob nenhum** e o loot extra é **só
+  comida** (carne cozida, frango cozido, pão ou batata assada) —
+  nada de ferro/ouro/diamante, osso, teia, pólvora ou carne podre.
+  Os drops naturais do jogo continuam sendo do jogo. Em servidor com
   outras pessoas isso afeta todo mundo — use só no seu mundo/servidor.
 - Removido o uso de `player.setScore()` como canal de sincronização.
 - Em servidor de terceiros, automação pode violar as regras do
@@ -106,7 +136,7 @@ estado, vida mínima, danos, alertas e onde morreu. Detalhes em
 
 ```bash
 ./gradlew build   # JAR em build/libs/
-./gradlew test    # testes da SurvivalPolicy (JUnit 5)
+./gradlew test    # testes das políticas puras (JUnit 5)
 ```
 
 No Windows, use `gradlew.bat`. Requer JDK 25.
@@ -119,6 +149,8 @@ src/main/java/com/automine/AutoMineMod/
 ├── AutoPlayManager.java      (idle do servidor, desligado por padrão)
 ├── brain/
 │   ├── BrainState.java       (estados do cérebro)
+│   ├── CreeperPolicy.java    (atirar/fugir/cutucar, decisão pura)
+│   ├── JunkPolicy.java       (inúteis descartáveis, decisão pura)
 │   ├── MissionGoal.java      (objetivo do estrategista)
 │   └── SurvivalPolicy.java   (decisão pura, testável sem o jogo)
 └── navigation/               (scanner de terreno, mira, câmera — original)

@@ -2,6 +2,8 @@ package com.automine.AutoMineMod.client;
 
 import com.automine.AutoMineMod.AutoMineMod;
 import com.automine.AutoMineMod.brain.BrainState;
+import com.automine.AutoMineMod.brain.CreeperPolicy;
+import com.automine.AutoMineMod.brain.JunkPolicy;
 import com.automine.AutoMineMod.brain.MissionGoal;
 import com.automine.AutoMineMod.brain.SurvivalPolicy;
 import com.automine.AutoMineMod.navigation.CameraSteering;
@@ -11,6 +13,7 @@ import com.automine.AutoMineMod.navigation.TerrainScanner;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
@@ -21,6 +24,7 @@ import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -34,8 +38,7 @@ import java.util.Map;
 
 public class ClientAutoPlayManager {
     private static final double ATTACK_RANGE = 3.2;
-    private static final double BOW_MAX_RANGE = 18.0;
-    private static final double SHOOT_MIN_DIST = Targeting.CREEPER_SAFE_DISTANCE + 1.5;
+    private static final double BOW_MAX_RANGE = CreeperPolicy.SHOOT_MAX_DIST;
     private static final double CREEPER_DANGER_DIST = 5.0;
     private static final double DRAW_ABORT_DIST = 4.5;
     private static final int MIN_CHARGE_TO_RELEASE_EARLY = 14;
@@ -68,6 +71,14 @@ public class ClientAutoPlayManager {
     private static final int POKE_AIM_MAX_TICKS = 5;
     private static final int WEAPON_SWAP_GRACE_TICKS = 2;
     private static final int FORCE_ESCAPE_TICKS = 15;
+    // Fuga anti-creeper: direção travada por ~1,5s (sem zig-zag).
+    private static final int FLEE_LOCK_TICKS = 30;
+    private static final double FLEE_LOCK_MAX_ANGLE_DEG = 80.0;
+    // Descarte de inúteis: uma pilha a cada 2s, só em segurança.
+    // Desligável com -Dautomine.dropJunk=false nos argumentos da JVM.
+    private static final boolean DROP_JUNK =
+            !"false".equalsIgnoreCase(System.getProperty("automine.dropJunk"));
+    private static final int JUNK_DROP_COOLDOWN_TICKS = 40;
 
     private int cooldown = 0;
     private LivingEntity currentTarget = null;
@@ -97,6 +108,11 @@ public class ClientAutoPlayManager {
     private int jumpPulseTicks = 0;
     private Creeper creeperThreat = null;
     private boolean creeperFleeBlocked = false;
+    private Vec3 lockedFleeDir = null;
+    private int fleeLockTicksLeft = 0;
+    private int fleeLockCreeperId = -1;
+    private int clearShotLostTicks = 0;
+    private int junkDropCooldown = 0;
 
     private Vec3 lockedAvoidDir = null;
     private int avoidLockTicksLeft = 0;
@@ -153,18 +169,32 @@ public class ClientAutoPlayManager {
         }
 
         if (cooldown > 0) cooldown--;
+        if (junkDropCooldown > 0) junkDropCooldown--;
         if (weaponSwapGrace > 0) weaponSwapGrace--;
         if (forceEscapeTicks > 0) forceEscapeTicks--;
         if (recoveryTicks > 0) recoveryTicks--;
         else recoveryDir = null;
         updateBlacklist();
 
-        creeperThreat = Targeting.findNearestCreeper(player, Targeting.CREEPER_FLEE_RADIUS);
+        // Detecção anti-creeper: com arco, enxerga até 20 blocos para
+        // atirar de longe. (Bug antigo: detectava só até 10 e o tiro
+        // só começava aos 9,5 — janela de meio bloco, nunca atirava.)
+        boolean bowReadyEarly = hasBowAndArrows(player);
+        creeperThreat = Targeting.findNearestCreeper(player,
+                CreeperPolicy.DETECT_DIST_WITH_BOW);
         double creeperDist = creeperThreat != null ? player.distanceTo(creeperThreat) : Double.MAX_VALUE;
-        creeperFleeBlocked = creeperThreat != null
-            && TerrainScanner.chooseFleeDirection(
-                player.level(), player.position(), creeperThreat.position(),
-                TerrainScanner.MAX_CONTROLLED_DESCENT, TerrainScanner.HAZARD_MARGIN) == null;
+        if (creeperThreat != null
+                && !CreeperPolicy.shouldEngage(creeperDist, bowReadyEarly)) {
+            creeperThreat = null;
+            creeperDist = Double.MAX_VALUE;
+        }
+        if (creeperThreat == null) {
+            lockedFleeDir = null;
+            fleeLockTicksLeft = 0;
+            fleeLockCreeperId = -1;
+            clearShotLostTicks = 0;
+            creeperFleeBlocked = false;
+        }
         urgentEscape = creeperThreat != null
             && ((!creeperFleeBlocked && creeperDist < CREEPER_DANGER_DIST) || forceEscapeTicks > 0);
 
@@ -201,30 +231,42 @@ public class ClientAutoPlayManager {
         brainState = SurvivalPolicy.decide(lastInput);
         retreating = brainState == BrainState.ESCAPE && creeperThreat == null;
 
-        switch (brainState) {
-            case HUNT, COMBAT, ESCAPE -> currentTarget = candidate;
-            default -> currentTarget =
-                    candidate != null
-                            && player.distanceToSqr(candidate)
-                                    <= ATTACK_RANGE * ATTACK_RANGE
-                            ? candidate : null;
+        if (creeperThreat != null) {
+            // Creeper manda no alvo em qualquer estado do cérebro:
+            // ESCAPE/RECOVER/EAT não podem bloquear o tiro de arco.
+            currentTarget = creeperThreat;
+        } else {
+            switch (brainState) {
+                case HUNT, COMBAT, ESCAPE -> currentTarget = candidate;
+                default -> currentTarget =
+                        candidate != null
+                                && player.distanceToSqr(candidate)
+                                        <= ATTACK_RANGE * ATTACK_RANGE
+                                ? candidate : null;
+            }
         }
         resetTargetProgressIfNeeded();
         updateLastSafePos(player);
 
         boolean bowReady = hasBowAndArrows(player);
         if (usingBow && !bowReady) cancelDraw(client, player);
-        boolean wantShoot = creeperThreat != null && bowReady && !urgentEscape && cooldown <= 0
-                && creeperDist >= SHOOT_MIN_DIST && creeperDist <= BOW_MAX_RANGE
+        boolean clearShot = creeperThreat != null
                 && hasClearShot(player, creeperThreat);
-        boolean emergencyBowShot = creeperThreat != null && bowReady && creeperFleeBlocked
-            && hasClearShot(player, creeperThreat);
-        if (wantShoot || emergencyBowShot
-            || (usingBow && creeperThreat != null && !urgentEscape)) {
-            shootStance = true;
+        if (shootStance && !usingBow && creeperThreat != null && !clearShot) {
+            clearShotLostTicks++;
         } else {
-            shootStance = false;
+            clearShotLostTicks = 0;
         }
+        boolean alreadyShooting = (shootStance || usingBow)
+                && clearShotLostTicks <= 10;
+        CreeperPolicy.Action creeperAction = creeperThreat == null
+                ? CreeperPolicy.Action.NONE
+                : CreeperPolicy.decide(creeperDist, bowReady, clearShot,
+                        alreadyShooting);
+        // Postura travada pela política (histerese): não cai durante
+        // o cooldown entre flechas nem alterna com a fuga.
+        shootStance = creeperAction == CreeperPolicy.Action.SHOOT
+                && !urgentEscape;
 
         if (isFallingDangerously(player)) {
             releaseAllKeys(client);
@@ -287,6 +329,8 @@ public class ClientAutoPlayManager {
         } else if (usingBow && creeperThreat == null) {
             cancelDraw(client, player);
         }
+
+        dropJunkIfSafe(client, player, scan);
 
         if (tickCounter % 20 == 0) {
             bridge.publish(new StrategistBridge.Snapshot(
@@ -471,19 +515,10 @@ public class ClientAutoPlayManager {
         if (recoveryDir != null && recoveryTicks > 0) return recoveryDir;
 
         if (creeperThreat != null) {
-            if (!hasBowAndArrows(player)) {
-                Vec3 toCreeper = creeperThreat.position().subtract(player.position());
-                Vec3 flatToCreeper = new Vec3(toCreeper.x, 0, toCreeper.z);
-                if (flatToCreeper.lengthSqr() > ATTACK_RANGE * ATTACK_RANGE * 0.6) {
-                    return flatToCreeper.normalize();
-                }
-                return null;
-            }
-            if (shootStance || creeperFleeBlocked) return null;
-            Vec3 away = player.position().subtract(creeperThreat.position());
-            Vec3 flatAway = new Vec3(away.x, 0, away.z);
-            if (flatAway.lengthSqr() > 1.0E-4) return flatAway.normalize();
-            return null;
+            // Atirando: parado. Sem arco ou perto demais: fuga em
+            // direção travada (nada de ir ao encontro nem zig-zag).
+            if (shootStance) return null;
+            return lockedFleeDirection(player);
         }
 
         if (currentTarget == null) return null;
@@ -508,16 +543,15 @@ public class ClientAutoPlayManager {
             pokeTicks = 0;
         }
         boolean canPoke = creeperThreat != null && !shootStance && !usingBow
+                && !hasBowAndArrows(player)
+                && player.distanceTo(creeperThreat) <= POKE_RANGE
                 && !urgentEscape && cooldown <= 0;
         if (!canPoke) {
             pokeTarget = null;
             pokeTicks = 0;
             return;
         }
-        if (pokeTarget == null) {
-            pokeTarget = findPokeTarget(player);
-            if (pokeTarget == null) return;
-        }
+        pokeTarget = creeperThreat;
         ItemStack hand = player.getMainHandItem();
         if (hand.getItem() instanceof BowItem || hand.get(DataComponents.WEAPON) == null) {
             if (selectWeaponItem(player)) weaponSwapGrace = WEAPON_SWAP_GRACE_TICKS;
@@ -525,21 +559,6 @@ public class ClientAutoPlayManager {
         }
         if (weaponSwapGrace > 0) return;
         pokeTicks++;
-    }
-
-    private LivingEntity findPokeTarget(LocalPlayer player) {
-        AABB box = player.getBoundingBox().inflate(POKE_RANGE);
-        LivingEntity nearest = null;
-        double nearestDistance = Double.MAX_VALUE;
-        for (LivingEntity entity : player.level().getEntitiesOfClass(LivingEntity.class, box,
-                e -> e != player && e.isAlive() && e instanceof Enemy && !Targeting.isCreeper(e))) {
-            double distance = player.distanceToSqr(entity);
-            if (distance < nearestDistance) {
-                nearestDistance = distance;
-                nearest = entity;
-            }
-        }
-        return nearest;
     }
 
     private boolean eatIfNeeded(Minecraft client, LocalPlayer player) {
@@ -662,15 +681,15 @@ public class ClientAutoPlayManager {
             ? TerrainScanner.MAX_CONTROLLED_DESCENT : TerrainScanner.MAX_SAFE_DROP;
         double margin = TerrainScanner.HAZARD_MARGIN;
 
-        if (creeperThreat != null && hasBowAndArrows(player) && !creeperFleeBlocked) {
-            int fleeMaxDrop = Math.max(maxDrop, TerrainScanner.MAX_CONTROLLED_DESCENT);
-            Vec3 flee = TerrainScanner.chooseFleeDirection(
-                    player.level(), player.position(), creeperThreat.position(), fleeMaxDrop, margin);
+        if (creeperThreat != null) {
+            // desiredDir já é a fuga travada; não recalcular lado a
+            // cada tick (era a fonte do zig-zag).
             StepResult step = TerrainScanner.evaluateStep(
-                    player.level(), player.position(), flee, fleeMaxDrop);
+                    player.level(), player.position(), desiredDir,
+                    TerrainScanner.MAX_CONTROLLED_DESCENT);
             needJumpAhead = step.needJump();
             lockedAvoidDir = null;
-            return flee;
+            return desiredDir;
         }
 
         StepResult straight = TerrainScanner.evaluateStep(player.level(), player.position(), desiredDir, maxDrop);
@@ -750,7 +769,7 @@ public class ClientAutoPlayManager {
                 back = moveDir != null;
             } else {
                 fwd = moveDir != null;
-                sprint = fwd && urgentEscape && player.onGround() && !swimming;
+                sprint = fwd && player.onGround() && !swimming;
             }
         } else if (moveDir != null) {
             boolean nearTarget = currentTarget != null
@@ -942,6 +961,7 @@ public class ClientAutoPlayManager {
             }
             player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
             cooldown = ATTACK_COOLDOWN;
+            forceEscapeTicks = FORCE_ESCAPE_TICKS;
             pokeTarget = null;
             pokeTicks = 0;
         }
@@ -959,21 +979,25 @@ public class ClientAutoPlayManager {
                 return;
             }
             if (!player.isUsingItem()) {
-                if (usingBow && bowDrawVerify > 0) {
-                    usingBow = false;
-                    bowTicks = 0;
-                    bowDrawVerify = 0;
-                    weaponSwapGrace = WEAPON_SWAP_GRACE_TICKS;
-                    return;
-                }
                 if (client.gameMode != null) {
                     client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                 } else {
                     player.startUsingItem(InteractionHand.MAIN_HAND);
                 }
-                usingBow = true;
-                bowTicks = 0;
-                bowDrawVerify = 2;
+                if (!usingBow) {
+                    usingBow = true;
+                    bowTicks = 0;
+                    bowDrawVerify = 0;
+                } else if (++bowDrawVerify > 6 && !player.isUsingItem()) {
+                    // Draw não pegou de jeito nenhum: reseta limpo em
+                    // vez de ficar preso tentando para sempre.
+                    usingBow = false;
+                    bowTicks = 0;
+                    bowDrawVerify = 0;
+                    weaponSwapGrace = WEAPON_SWAP_GRACE_TICKS;
+                    client.options.keyUse.setDown(false);
+                    return;
+                }
                 client.options.keyUse.setDown(true);
             } else {
                 bowDrawVerify = 0;
@@ -1063,6 +1087,88 @@ public class ClientAutoPlayManager {
             }
         }
         return false;
+    }
+
+    /**
+     * Direção de fuga travada: escolhida uma vez e mantida por
+     * {@link #FLEE_LOCK_TICKS} ticks, até bloquear ou o creeper mudar
+     * de lado. Sem isso, o scanner alternava o desvio a cada tick e
+     * o personagem fugia em zig-zag.
+     */
+    private Vec3 lockedFleeDirection(LocalPlayer player) {
+        Vec3 away = player.position().subtract(creeperThreat.position());
+        Vec3 flatAway = new Vec3(away.x, 0, away.z);
+        flatAway = flatAway.lengthSqr() > 1.0E-4
+                ? flatAway.normalize() : new Vec3(1, 0, 0);
+
+        if (lockedFleeDir != null
+                && fleeLockCreeperId == creeperThreat.getId()
+                && fleeLockTicksLeft > 0) {
+            double angleDeg = Math.toDegrees(Math.acos(Mth.clamp(
+                    lockedFleeDir.dot(flatAway), -1.0, 1.0)));
+            StepResult step = TerrainScanner.evaluateStep(
+                    player.level(), player.position(), lockedFleeDir,
+                    TerrainScanner.MAX_CONTROLLED_DESCENT);
+            if (step.walkable() && angleDeg <= FLEE_LOCK_MAX_ANGLE_DEG) {
+                fleeLockTicksLeft--;
+                creeperFleeBlocked = false;
+                return lockedFleeDir;
+            }
+        }
+
+        Vec3 flee = TerrainScanner.chooseFleeDirection(
+                player.level(), player.position(),
+                creeperThreat.position(),
+                TerrainScanner.MAX_CONTROLLED_DESCENT,
+                TerrainScanner.HAZARD_MARGIN);
+        creeperFleeBlocked = flee == null;
+        if (flee == null) {
+            // Sem rota boa: pelo menos corre em linha reta para longe.
+            flee = flatAway;
+        }
+        lockedFleeDir = flee;
+        fleeLockTicksLeft = FLEE_LOCK_TICKS;
+        fleeLockCreeperId = creeperThreat.getId();
+        return flee;
+    }
+
+    /**
+     * Descarta inúteis (carne podre, teia/linha, olhos de aranha,
+     * ossos) uma pilha por vez, só sem ameaça por perto, sem comer e
+     * sem arco puxado. Desligável com -Dautomine.dropJunk=false.
+     */
+    private void dropJunkIfSafe(Minecraft client, LocalPlayer player,
+                                ThreatScan scan) {
+        if (!DROP_JUNK || junkDropCooldown > 0 || creeperThreat != null
+                || scan.count() > 0 || eating || usingBow || shootStance
+                || client.gameMode == null
+                || client.gui.screen() != null) {
+            return;
+        }
+        boolean emergency = lastInput != null
+                && SurvivalPolicy.isEmergency(lastInput)
+                && lastInput.foodItems() <= 1;
+        int size = Math.min(36, player.getInventory().getContainerSize());
+        for (int slot = 0; slot < size; slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (stack.isEmpty()) continue;
+            String path = BuiltInRegistries.ITEM
+                    .getKey(stack.getItem()).getPath();
+            if (!JunkPolicy.isJunk(path)) continue;
+            // Em emergência, carne podre/olho ainda é comida de último
+            // recurso: não jogar fora a única comida.
+            if (emergency && (path.equals("rotten_flesh")
+                    || path.equals("spider_eye"))) {
+                continue;
+            }
+            // Slot do menu do inventário: hotbar 36–44, principal 9–35.
+            int menuSlot = slot < 9 ? 36 + slot : slot;
+            client.gameMode.handleContainerInput(
+                    player.inventoryMenu.containerId, menuSlot, 1,
+                    ContainerInput.THROW, player);
+            junkDropCooldown = JUNK_DROP_COOLDOWN_TICKS;
+            return;
+        }
     }
 
     private LivingEntity findNearestThreat(LocalPlayer player) {
@@ -1218,6 +1324,10 @@ public class ClientAutoPlayManager {
         pokeTicks = 0;
         smoothGoalsInitialized = false;
         creeperThreat = null;
+        lockedFleeDir = null;
+        fleeLockTicksLeft = 0;
+        fleeLockCreeperId = -1;
+        clearShotLostTicks = 0;
         lockedAvoidDir = null;
         avoidLockTicksLeft = 0;
         explorationTicks = 0;

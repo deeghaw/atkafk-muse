@@ -20,9 +20,10 @@ public class AutoMineMod implements ModInitializer {
     public static boolean autoPlayEnabled = false;
 
     /**
-     * Modo idle do servidor (spawnar monstro perto do jogador e conceder
-     * loot). DESLIGADO por padrão: só liga com
-     * {@code -Dautomine.serverIdle=true} nos argumentos da JVM.
+     * Modo idle do servidor: concede loot extra <b>só de comida</b>
+     * quando o alvo do jogador morre. <b>Não spawna mob nenhum</b>
+     * (pedido do Rodrigo em 2026-12-15). DESLIGADO por padrão: só liga
+     * com {@code -Dautomine.serverIdle=true} nos argumentos da JVM.
      * Em servidor com outras pessoas, isso afeta todo mundo — por isso
      * não é o comportamento padrão da versão Muse.
      */
@@ -38,8 +39,8 @@ public class AutoMineMod implements ModInitializer {
             autoPlayManager = new AutoPlayManager();
             ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
             LOGGER.warn("Modo idle do servidor ATIVADO via "
-                    + "-Dautomine.serverIdle=true (spawn + loot para todos "
-                    + "os jogadores).");
+                    + "-Dautomine.serverIdle=true (loot extra só de "
+                    + "comida, sem spawn, para todos os jogadores).");
         }
         LOGGER.info("ATKAFK Muse carregado. Autoplay desligado; "
                 + "pressione J no jogo para ligar.");

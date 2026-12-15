@@ -3,17 +3,10 @@ package com.automine.AutoMineMod;
 import com.automine.AutoMineMod.navigation.Targeting;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.monster.Enemy;
-import net.minecraft.world.entity.monster.Creeper;
-import net.minecraft.world.entity.monster.skeleton.Skeleton;
-import net.minecraft.world.entity.monster.spider.Spider;
-import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
@@ -23,13 +16,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+/**
+ * Modo idle do servidor (atrás de {@code -Dautomine.serverIdle=true}).
+ *
+ * <p>Pedido do Rodrigo em 2026-12-15: <b>sem spawn extra</b> e loot
+ * <b>só de comida</b>. Este gerenciador não cria mob nenhum — apenas
+ * observa o alvo que o jogador já está enfrentando e, quando ele
+ * morre, concede comida (carne cozida, frango cozido, pão ou batata
+ * assada). Nada de ferro/ouro/diamante, osso, teia, pólvora ou carne
+ * podre como loot extra. Os drops naturais do jogo continuam sendo
+ * do jogo; o mod não os suprime.
+ */
 public class AutoPlayManager {
-    private static final int SPAWN_INTERVAL = 100;
-    private static final double SPAWN_DISTANCE = 12.0;
-    private static final double RARE_LOOT_CHANCE = 0.08;
+    private static final Item[] FOOD_LOOT = {
+            Items.COOKED_BEEF,
+            Items.COOKED_CHICKEN,
+            Items.BREAD,
+            Items.BAKED_POTATO,
+    };
 
     private final Map<UUID, LivingEntity> currentTargets = new HashMap<>();
-    private final Map<UUID, Integer> spawnCooldowns = new HashMap<>();
 
     public void tick(MinecraftServer server) {
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
@@ -41,12 +47,10 @@ public class AutoPlayManager {
 
     private void processPlayer(ServerPlayer player) {
         UUID pid = player.getUUID();
-        int cooldown = spawnCooldowns.getOrDefault(pid, 0);
-        if (cooldown > 0) spawnCooldowns.put(pid, cooldown - 1);
 
         LivingEntity currentTarget = currentTargets.get(pid);
         if (currentTarget != null && !currentTarget.isAlive()) {
-            grantLoot(player, currentTarget);
+            grantFoodLoot(player, currentTarget);
             currentTargets.remove(pid);
             currentTarget = null;
         } else if (currentTarget != null && !isTargetValid(player, currentTarget)) {
@@ -60,15 +64,7 @@ public class AutoPlayManager {
                 currentTargets.put(pid, currentTarget);
             }
         }
-
-        if (currentTarget == null && !hasActiveEnemy(player)
-                && spawnCooldowns.getOrDefault(pid, 0) <= 0) {
-            spawnNearbyMonster(player);
-            spawnCooldowns.put(pid, SPAWN_INTERVAL);
-        }
-
-        // (Versão Muse: removido o uso de player.setScore() como canal
-        // de sincronização de alvo; o cliente decide o próprio alvo.)
+        // Sem spawn extra: se não há monstro, não acontece nada.
     }
 
     private boolean isTargetValid(ServerPlayer player, LivingEntity target) {
@@ -98,62 +94,12 @@ public class AutoPlayManager {
         return best;
     }
 
-    private boolean hasActiveEnemy(ServerPlayer player) {
-        AABB box = player.getBoundingBox().inflate(
-                Targeting.TARGET_RADIUS_HORIZONTAL,
-                Targeting.TARGET_RANGE_VERTICAL,
-                Targeting.TARGET_RADIUS_HORIZONTAL);
-        return !player.level().getEntitiesOfClass(LivingEntity.class, box,
-                e -> e != player && e.isAlive() && e instanceof Enemy && !Targeting.isAquatic(e)).isEmpty();
-    }
-
-    private void spawnNearbyMonster(ServerPlayer player) {
-        if (!(player.level() instanceof ServerLevel level)
-            || level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) return;
-
-        double angle = player.getRandom().nextDouble() * Math.PI * 2.0;
-        int x = (int) Math.floor(player.getX() + Math.cos(angle) * SPAWN_DISTANCE);
-        int z = (int) Math.floor(player.getZ() + Math.sin(angle) * SPAWN_DISTANCE);
-        for (int y = player.blockPosition().getY() + 2; y >= player.blockPosition().getY() - 3; y--) {
-            BlockPos feet = new BlockPos(x, y, z);
-            if (!isSafeSpawn(level, feet)) continue;
-
-                    if (!(BuiltInRegistries.ENTITY_TYPE
-                    .getValue(net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft", "zombie"))
-                        .create(level, EntitySpawnReason.COMMAND) instanceof LivingEntity monster)) return;
-            monster.setPos(x + 0.5, y, z + 0.5);
-            if (level.noCollision(monster)) {
-                level.addFreshEntity(monster);
-            }
-            return;
-        }
-    }
-
-    private boolean isSafeSpawn(ServerLevel level, BlockPos feet) {
-        return !level.getBlockState(feet.below()).getCollisionShape(level, feet.below()).isEmpty()
-                && level.getBlockState(feet).isAir()
-                && level.getBlockState(feet.above()).isAir();
-    }
-
-    private void grantLoot(ServerPlayer player, LivingEntity target) {
+    /** Loot extra do mod: somente comida, 1–2 itens. */
+    private void grantFoodLoot(ServerPlayer player, LivingEntity target) {
         if (!(target instanceof Enemy)) return;
-
-        if (target instanceof Zombie) {
-            giveLoot(player, new ItemStack(Items.ROTTEN_FLESH, 1 + player.getRandom().nextInt(3)));
-        } else if (target instanceof Skeleton) {
-            giveLoot(player, new ItemStack(Items.BONE, 1 + player.getRandom().nextInt(2)));
-            giveLoot(player, new ItemStack(Items.ARROW, 1 + player.getRandom().nextInt(3)));
-        } else if (target instanceof Spider) {
-            giveLoot(player, new ItemStack(Items.STRING, 1 + player.getRandom().nextInt(2)));
-        } else if (target instanceof Creeper) {
-            giveLoot(player, new ItemStack(Items.GUNPOWDER, 1 + player.getRandom().nextInt(2)));
-        }
-
-        if (player.getRandom().nextDouble() < RARE_LOOT_CHANCE) {
-            net.minecraft.world.item.Item rareItem = player.getRandom().nextBoolean() ? Items.IRON_INGOT : Items.GOLD_INGOT;
-            if (player.getRandom().nextDouble() < 0.12) rareItem = Items.DIAMOND;
-            giveLoot(player, new ItemStack(rareItem));
-        }
+        Item food = FOOD_LOOT[player.getRandom().nextInt(FOOD_LOOT.length)];
+        int count = 1 + (player.getRandom().nextFloat() < 0.3f ? 1 : 0);
+        giveLoot(player, new ItemStack(food, count));
     }
 
     private void giveLoot(ServerPlayer player, ItemStack stack) {
@@ -164,6 +110,5 @@ public class AutoPlayManager {
 
     public void reset() {
         currentTargets.clear();
-        spawnCooldowns.clear();
     }
 }

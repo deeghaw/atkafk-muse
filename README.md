@@ -72,6 +72,15 @@ janela de meio bloco, então ele só fugia, em zig-zag):
   por ~1,5s com sprint — nada de zig-zag. Se o creeper colar (≤3
   blocos) sem arco, bate uma vez e escapa.
 - Estado do cérebro (ESCAPE/RECOVER/EAT) não bloqueia o tiro.
+- **Dois ou mais creepers** (v2.0.4; antes ele só ficava no modo
+  fuga): o cliente enxerga todos, **trava num alvo** até ele morrer,
+  sair de vista/nível ou outro ficar iminente/claramente mais perto,
+  e faz **kiting** — puxa o arco recuando, solta a flecha e sprinta
+  na direção travada para reabrir a faixa, derrubando um e depois o
+  outro. Se estiverem em **lados opostos**, anda de lado para
+  alinhar os dois do mesmo lado antes de atirar. Fuga de verdade só
+  com creeper iminente, cercado sem rota de recuo, vida baixa ou sem
+  arco/flechas.
 
 ## Prioridades de combate
 

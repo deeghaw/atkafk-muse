@@ -110,6 +110,12 @@ public class ClientAutoPlayManager {
     private Vec3 recoveryDir = null;
     private int jumpPulseTicks = 0;
     private Creeper creeperThreat = null;
+    // Múltiplos creepers: todos os detectados + alvo travado +
+    // ação decidida pela política multi (kiting/reposicionamento).
+    private List<Creeper> creeperEntities = List.of();
+    private int lockedCreeperId = -1;
+    private CreeperPolicy.Action pendingCreeperAction =
+            CreeperPolicy.Action.NONE;
     private boolean creeperFleeBlocked = false;
     private Vec3 lockedFleeDir = null;
     private int fleeLockTicksLeft = 0;
@@ -198,13 +204,42 @@ public class ClientAutoPlayManager {
         // só começava aos 9,5 — janela de meio bloco, nunca atirava.)
         boolean bowReadyEarly = hasBowAndArrows(player);
         Creeper previousCreeper = creeperThreat;
-        // Só creeper no mesmo nível (<=1 bloco) e com linha de
-        // visão vira alvo; atrás de parede ou em outro nível é
-        // ignorado. Exceção: perigo iminente (colado/inchando)
-        // continua valendo para fugir, mesmo sem LOS.
-        creeperThreat = Targeting.findNearestCreeper(player,
-                CreeperPolicy.DETECT_DIST_WITH_BOW,
-                e -> isCreeperEligible(player, (Creeper) e));
+        // Todos os creepers detectados, não só o mais próximo:
+        // com dois perseguindo, enxergar um por tick alternava o
+        // alvo e qualquer um perto ligava fuga perpétua (relato
+        // de 2026-12-15). A política multi trava o alvo, faz
+        // kiting recuando atirando e reposiciona se estiverem em
+        // lados opostos. Só mesmo nível (<=1 bloco) e com linha
+        // de visão vira alvo; iminente vale mesmo sem LOS.
+        creeperEntities = player.level().getEntitiesOfClass(
+                Creeper.class,
+                player.getBoundingBox().inflate(
+                        CreeperPolicy.DETECT_DIST_WITH_BOW),
+                e -> e.isAlive()
+                        && player.distanceTo(e)
+                                <= CreeperPolicy.DETECT_DIST_WITH_BOW);
+        List<CreeperPolicy.Threat> threats = creeperEntities.stream()
+                .map(c -> {
+                    Vec3 to = c.position().subtract(player.position());
+                    double len = Math.hypot(to.x, to.z);
+                    return new CreeperPolicy.Threat(c.getId(),
+                            player.distanceTo(c),
+                            c.getY() - player.getY(),
+                            hasClearShot(player, c),
+                            isCreeperFusing(c),
+                            len > 1.0E-4 ? to.x / len : 1.0,
+                            len > 1.0E-4 ? to.z / len : 0.0);
+                })
+                .toList();
+        CreeperPolicy.Result multi = CreeperPolicy.decideMulti(
+                threats, lockedCreeperId, bowReadyEarly,
+                countArrows(player), player.getHealth(),
+                shootStance || usingBow, creeperFleeBlocked);
+        pendingCreeperAction = multi.action();
+        lockedCreeperId = multi.targetId();
+        creeperThreat = creeperEntities.stream()
+                .filter(c -> c.getId() == multi.targetId())
+                .findFirst().orElse(null);
         if (creeperThreat == null && previousCreeper != null
                 && previousCreeper.isAlive()
                 && Math.abs(previousCreeper.getY() - player.getY())
@@ -214,6 +249,7 @@ public class ClientAutoPlayManager {
             // Perdeu LOS agora há pouco (árvore, cerca): graça de
             // poucos ticks antes de soltar, sem blacklist.
             creeperThreat = previousCreeper;
+            lockedCreeperId = previousCreeper.getId();
         }
         double creeperDist = creeperThreat != null ? player.distanceTo(creeperThreat) : Double.MAX_VALUE;
         if (creeperThreat != null
@@ -232,8 +268,15 @@ public class ClientAutoPlayManager {
         }
         // urgentEscape é refinado depois da decisão de prioridade:
         // defendendo de outro mob, só explosão iminente interrompe.
+        // Fuga urgente só com iminente ou fuga de verdade. Kiting,
+        // tiro e reposicionamento NÃO são interrompidos por um
+        // segundo creeper perto — era isso que prendia o bot no
+        // modo fuga com dois perseguindo.
         urgentEscape = forceEscapeTicks > 0
-            || (creeperThreat != null && !creeperFleeBlocked
+            || creeperEntities.stream()
+                    .anyMatch(c -> isCreeperImminent(player, c))
+            || (pendingCreeperAction == CreeperPolicy.Action.FLEE
+                    && creeperThreat != null && !creeperFleeBlocked
                     && creeperDist < CREEPER_DANGER_DIST);
 
         // Cérebro: retrato do jogador -> estado. A missão externa
@@ -344,15 +387,9 @@ public class ClientAutoPlayManager {
                 currentTarget = defending ? defenseTarget : null;
             }
         }
-        boolean alreadyShooting = !defending
-                && (shootStance || usingBow)
-                && clearShotLostTicks
-                        <= CombatPriorityPolicy.LOS_LOST_GRACE_TICKS;
         creeperAction = creeperThreat == null || defending
                 ? CreeperPolicy.Action.NONE
-                : CreeperPolicy.decide(creeperDist, bowReady,
-                        lastInput == null ? 0 : lastInput.arrows(),
-                        player.getHealth(), clearShot, alreadyShooting);
+                : pendingCreeperAction;
         // Postura travada pela política (histerese): não cai durante
         // o cooldown entre flechas nem alterna com a fuga. Recuo
         // bloqueado com linha de tiro vira tiro de emergência.
@@ -367,6 +404,7 @@ public class ClientAutoPlayManager {
         }
         shootStance = !defending && !urgentEscape && clearShot
                 && (creeperAction == CreeperPolicy.Action.SHOOT
+                    || creeperAction == CreeperPolicy.Action.KITE
                     || (creeperAction == CreeperPolicy.Action.BACK_UP
                         && creeperFleeBlocked));
 
@@ -640,8 +678,7 @@ public class ClientAutoPlayManager {
             // (10–14), para e atira; perto demais, recuo curto só
             // até voltar à faixa. Fuga longa só sem arco/flechas
             // ou com vida baixa. Direções travadas: sem zig-zag.
-            if (shootStance
-                    || creeperAction == CreeperPolicy.Action.SHOOT
+            if (creeperAction == CreeperPolicy.Action.SHOOT
                     || creeperAction == CreeperPolicy.Action.NONE) {
                 return null;
             }
@@ -650,6 +687,8 @@ public class ClientAutoPlayManager {
                 if (to.horizontalDistanceSqr() <= 1.0E-4) return null;
                 return new Vec3(to.x, 0, to.z).normalize();
             }
+            // KITE/BACK_UP/FLEE/REPOSITION: direção travada
+            // calculada sobre TODOS os creepers, não só o alvo.
             return lockedFleeDirection(player);
         }
 
@@ -915,7 +954,14 @@ public class ClientAutoPlayManager {
         boolean defending = combatDecision
                 == CombatPriorityPolicy.Decision.DEFEND_MELEE;
         if (creeperThreat != null && !defending) {
-            if (shootStance) {
+            boolean kiting = creeperAction == CreeperPolicy.Action.KITE
+                    || creeperAction == CreeperPolicy.Action.BACK_UP;
+            if (kiting && !usingBow && moveDir != null) {
+                // Entre tiros: sprint na direção travada para
+                // reabrir a faixa; puxando o arco, recua de costas.
+                fwd = true;
+                sprint = player.onGround() && !swimming && !needJumpAhead;
+            } else if (shootStance && !usingBow) {
                 fwd = false;
                 back = false;
             } else if (usingBow && !urgentEscape) {
@@ -1026,8 +1072,11 @@ public class ClientAutoPlayManager {
             responsiveness = FAST_SMOOTHING;
             maxYaw = MAX_YAW_SPEED_FAST;
         } else if (creeperThreat != null) {
-            boolean faceAway = !shootStance && !usingBow
-                    && creeperAction != CreeperPolicy.Action.NONE;
+            boolean kiting = creeperAction == CreeperPolicy.Action.KITE
+                    || creeperAction == CreeperPolicy.Action.BACK_UP;
+            boolean faceAway = !usingBow
+                    && creeperAction != CreeperPolicy.Action.NONE
+                    && (!shootStance || kiting);
             Vec3 to;
             if (faceAway) {
                 to = moveDir != null
@@ -1271,10 +1320,38 @@ public class ClientAutoPlayManager {
      * o personagem fugia em zig-zag.
      */
     private Vec3 lockedFleeDirection(LocalPlayer player) {
-        Vec3 away = player.position().subtract(creeperThreat.position());
-        Vec3 flatAway = new Vec3(away.x, 0, away.z);
-        flatAway = flatAway.lengthSqr() > 1.0E-4
-                ? flatAway.normalize() : new Vec3(1, 0, 0);
+        // Direção desejada sobre TODOS os creepers: soma ponderada
+        // dos vetores "para longe" (o mais perto pesa mais). No
+        // reposicionamento, perpendicular ao mais próximo, para o
+        // lado que afasta dos demais — alinha os dois do mesmo lado.
+        Vec3 awaySum = Vec3.ZERO;
+        Creeper nearest = null;
+        double nearestDist = Double.MAX_VALUE;
+        for (Creeper c : creeperEntities) {
+            if (!isCreeperEligible(player, c)) continue;
+            Vec3 away = player.position().subtract(c.position());
+            Vec3 flat = new Vec3(away.x, 0, away.z);
+            if (flat.lengthSqr() <= 1.0E-4) continue;
+            double dist = player.distanceTo(c);
+            awaySum = awaySum.add(
+                    flat.normalize().scale(1.0 / Math.max(dist, 2.0)));
+            if (dist < nearestDist) {
+                nearestDist = dist;
+                nearest = c;
+            }
+        }
+        Vec3 flatAway;
+        if (creeperAction == CreeperPolicy.Action.REPOSITION
+                && nearest != null) {
+            Vec3 to = nearest.position().subtract(player.position());
+            Vec3 dir = new Vec3(to.x, 0, to.z).normalize();
+            Vec3 perp = new Vec3(-dir.z, 0, dir.x);
+            if (perp.dot(awaySum) < 0) perp = perp.scale(-1.0);
+            flatAway = perp;
+        } else {
+            flatAway = awaySum.lengthSqr() > 1.0E-4
+                    ? awaySum.normalize() : new Vec3(1, 0, 0);
+        }
 
         if (lockedFleeDir != null
                 && fleeLockCreeperId == creeperThreat.getId()
@@ -1291,9 +1368,8 @@ public class ClientAutoPlayManager {
             }
         }
 
-        Vec3 flee = TerrainScanner.chooseFleeDirection(
-                player.level(), player.position(),
-                creeperThreat.position(),
+        Vec3 flee = TerrainScanner.chooseAvoidDirection(
+                player.level(), player.position(), flatAway, 0.0,
                 TerrainScanner.MAX_CONTROLLED_DESCENT,
                 TerrainScanner.HAZARD_MARGIN);
         creeperFleeBlocked = flee == null;
@@ -1565,6 +1641,9 @@ public class ClientAutoPlayManager {
         pokeTicks = 0;
         smoothGoalsInitialized = false;
         creeperThreat = null;
+        creeperEntities = List.of();
+        lockedCreeperId = -1;
+        pendingCreeperAction = CreeperPolicy.Action.NONE;
         defenseTarget = null;
         combatDecision = CombatPriorityPolicy.Decision.NONE;
         recentDamageTicks = 0;

@@ -1,5 +1,8 @@
 package com.automine.AutoMineMod.brain;
 
+import java.util.Comparator;
+import java.util.List;
+
 /**
  * Decisão pura anti-creeper (sem dependência do Minecraft).
  *
@@ -48,6 +51,12 @@ public final class CreeperPolicy {
     public static final float HEALTH_HUNT_MIN = SurvivalPolicy.HEALTH_HUNT_MIN;
     /** Vida abaixo da qual nem defender atirando: foge. */
     public static final float HEALTH_FLEE_BELOW = SurvivalPolicy.HEALTH_LOW;
+    /** Outro creeper só rouba o alvo travado se estiver isto mais perto. */
+    public static final double TARGET_SWITCH_MARGIN = 3.0;
+    /** Produto escalar abaixo disso = creepers em lados opostos. */
+    public static final double OPPOSITE_DOT = -0.5;
+    /** Reposiciona lateralmente se o segundo creeper estiver até aqui. */
+    public static final double REPOSITION_DIST = 12.0;
 
     // Compatibilidade com os nomes da v2.0.1.
     /** @deprecated use {@link #SHOOT_BAND_MIN} */
@@ -61,6 +70,10 @@ public final class CreeperPolicy {
         SHOOT,
         /** Recuar curto, só até voltar à faixa de tiro. */
         BACK_UP,
+        /** Recuar atirando (kiting) com 2+ creepers perseguindo. */
+        KITE,
+        /** Andar de lado para alinhar creepers opostos do mesmo lado. */
+        REPOSITION,
         /** Fugir em direção travada, sem zig-zag. */
         FLEE,
         /** Sem arco e colado: bater uma vez e escapar. */
@@ -138,6 +151,132 @@ public final class CreeperPolicy {
         // Longe demais pra atirar: o erro antigo era fugir daqui.
         // Com vida ok, aproxima até a faixa; machucado, não caça.
         return healthy ? Action.APPROACH : Action.FLEE;
+    }
+
+    /**
+     * Um creeper visto pelo cliente.
+     *
+     * @param id     id da entidade (trava de alvo)
+     * @param dist   distância até o jogador
+     * @param dy     diferença de nível
+     * @param los    linha de visão/tiro livre
+     * @param fusing inchando ou aceso
+     * @param dirX   direção horizontal unitária jogador -> creeper (x)
+     * @param dirZ   direção horizontal unitária jogador -> creeper (z)
+     */
+    public record Threat(int id, double dist, double dy, boolean los,
+                         boolean fusing, double dirX, double dirZ) {
+    }
+
+    /** Ação + alvo escolhido (id -1 = nenhum). */
+    public record Result(Action action, int targetId) {
+    }
+
+    /**
+     * Decisão com vários creepers (relato de 2026-12-15: "o bot só
+     * fica no modo fuga quando tem mais de um creeper perseguindo").
+     *
+     * <p>Causa antiga: o cliente só enxergava o creeper mais próximo
+     * por tick e qualquer um abaixo de 5 blocos ligava fuga urgente,
+     * derrubando a postura de tiro; com dois perseguindo, sempre
+     * havia um perto o bastante para manter a fuga para sempre, e o
+     * alvo alternava entre eles.
+     *
+     * <p>Agora: alvo travado até morrer/sair de LOS/nível ou outro
+     * ficar iminente/claramente mais perto; na faixa atira no alvo;
+     * fechando, {@link Action#KITE} — recua em direção travada
+     * atirando entre os recuos; creepers em lados opostos,
+     * {@link Action#REPOSITION} lateral para alinhar os dois do
+     * mesmo lado. Fuga de verdade só com iminente, sem rota de
+     * recuo, vida baixa ou sem arco/flechas.
+     *
+     * @param threats         creepers detectados (qualquer nível/LOS)
+     * @param lockedTargetId  alvo travado atual, ou -1
+     * @param retreatBlocked  sem rota de recuo (cercado)
+     */
+    public static Result decideMulti(List<Threat> threats,
+                                     int lockedTargetId,
+                                     boolean bowReady, int arrows,
+                                     float health,
+                                     boolean alreadyShooting,
+                                     boolean retreatBlocked) {
+        if (threats == null || threats.isEmpty()) {
+            return new Result(Action.NONE, -1);
+        }
+        // Iminente manda em tudo, mesmo fora de nível/sem LOS.
+        Threat imminent = threats.stream()
+                .filter(t -> CombatPriorityPolicy.isCreeperImminent(
+                        t.dist(), t.fusing()))
+                .min(Comparator.comparingDouble(Threat::dist))
+                .orElse(null);
+        if (imminent != null) return new Result(Action.FLEE, imminent.id());
+
+        List<Threat> eligible = threats.stream()
+                .filter(t -> t.dist() <= DETECT_DIST_WITH_BOW
+                        && CombatPriorityPolicy.isEligibleTarget(
+                                t.dy(), t.los()))
+                .sorted(Comparator.comparingDouble(Threat::dist))
+                .toList();
+        if (eligible.isEmpty()) return new Result(Action.NONE, -1);
+
+        Threat nearest = eligible.get(0);
+        boolean canShoot = bowReady && arrows > 0;
+        if (!canShoot) {
+            return new Result(nearest.dist() <= POKE_DIST
+                    ? Action.POKE : Action.FLEE, nearest.id());
+        }
+        if (health <= HEALTH_FLEE_BELOW) {
+            return new Result(Action.FLEE, nearest.id());
+        }
+        // Um creeper só: a política clássica já resolve.
+        if (eligible.size() == 1) {
+            Threat t = eligible.get(0);
+            return new Result(decide(t.dist(), bowReady, arrows, health,
+                    t.los(), alreadyShooting), t.id());
+        }
+        // Dois ou mais sem vida para caçar: não faz kiting machucado.
+        if (health < HEALTH_HUNT_MIN) {
+            return new Result(Action.FLEE, nearest.id());
+        }
+
+        // Trava de alvo: mantém o atual salvo se outro estiver
+        // claramente mais perto (iminente já foi tratado acima).
+        Threat target = eligible.stream()
+                .filter(t -> t.id() == lockedTargetId)
+                .findFirst()
+                .filter(t -> nearest.dist()
+                        >= t.dist() - TARGET_SWITCH_MARGIN)
+                .orElse(nearest);
+
+        // Lados opostos: recuar de um aproxima do outro. Anda de
+        // lado (perpendicular) para alinhar os dois do mesmo lado
+        // antes de atirar, em vez de fugir sem rumo.
+        Threat second = eligible.stream()
+                .filter(t -> t.id() != nearest.id())
+                .findFirst().orElse(null);
+        if (second != null
+                && nearest.dist() < SHOOT_BAND_MIN
+                && second.dist() <= REPOSITION_DIST
+                && nearest.dirX() * second.dirX()
+                        + nearest.dirZ() * second.dirZ() < OPPOSITE_DOT) {
+            return new Result(retreatBlocked
+                    ? Action.FLEE : Action.REPOSITION, target.id());
+        }
+
+        // Fechando demais: recua atirando até voltar à faixa.
+        // Sem rota de recuo (cercado), fuga de verdade.
+        if (nearest.dist() < SHOOT_EXIT_DIST) {
+            return new Result(retreatBlocked
+                    ? Action.FLEE : Action.KITE, target.id());
+        }
+        // Na faixa (com histerese se já atirando): atira no alvo.
+        double bandMax = alreadyShooting
+                ? SHOOT_KEEP_MAX_DIST : SHOOT_BAND_MAX;
+        if (target.dist() <= bandMax) {
+            return new Result(Action.SHOOT, target.id());
+        }
+        // Alvo longe e ninguém colado: aproxima até a faixa.
+        return new Result(Action.APPROACH, target.id());
     }
 
     /**

@@ -104,6 +104,31 @@ blacklist. Única exceção de parede: mob já colado dentro do alcance
 de ataque continua sendo defendido mesmo sem LOS perfeita, porque
 ele já está batendo.
 
+## Exploração com destino (sem girar no lugar)
+
+Decisão pura em `brain/ExplorePolicy` (correção de 2026-12-15:
+sem alvos por perto, ele ficava girando no mesmo local — a
+exploração antiga era só uma direção aleatória girada sem destino
+nem memória, e contra parede/água o rumo recalculava todo tick):
+
+- Sem alvo válido por perto, escolhe um **waypoint a 40–80
+  blocos** e **anda até lá com sprint**, câmera no rumo do
+  movimento, pulando degrau quando precisa. Chegou, expirou
+  (~60s) ou travou sem progresso por ~4s: waypoint novo, evitando
+  a direção que acabou de travar.
+- **Memória de células visitadas** (grade 16x16 na sessão):
+  prefere rumo e caminho pouco visitados, em vez de andar em
+  círculo pelo mesmo terreno.
+- Waypoints respeitam a **coleira de 96 blocos** da base/missão;
+  perto da borda, prefere voltar para dentro; fora dela, o
+  waypoint é o caminho de volta.
+- Segurança: o desvio de terreno continua valendo no caminho
+  (nada de lava/fogo nem queda alta à frente), waypoint em cima
+  de lava é rejeitado, e caindo na água ele **nada em direção ao
+  waypoint/margem** em vez de boiar girando.
+- Alvo válido que aparecer (mesmo nível, visível) interrompe a
+  exploração e entra em caça/combate normalmente.
+
 ## Descarte de inúteis
 
 Sem ameaça por perto, sem comer e sem arco puxado, o bot joga fora do

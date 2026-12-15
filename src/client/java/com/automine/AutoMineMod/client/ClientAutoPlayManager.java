@@ -4,6 +4,7 @@ import com.automine.AutoMineMod.AutoMineMod;
 import com.automine.AutoMineMod.brain.BrainState;
 import com.automine.AutoMineMod.brain.CombatPriorityPolicy;
 import com.automine.AutoMineMod.brain.CreeperPolicy;
+import com.automine.AutoMineMod.brain.ExplorePolicy;
 import com.automine.AutoMineMod.brain.JunkPolicy;
 import com.automine.AutoMineMod.brain.MissionGoal;
 import com.automine.AutoMineMod.brain.SurvivalPolicy;
@@ -61,7 +62,6 @@ public class ClientAutoPlayManager {
     private static final double MIN_CHASE_HORIZONTAL_SQR = 1.2 * 1.2;
     private static final int AVOID_LOCK_TICKS = 20;
     private static final double AVOID_LOCK_MAX_ANGLE_DEG = 50.0;
-    private static final int EXPLORATION_TURN_TICKS = 160;
     private static final int TARGET_STUCK_TICKS = 36;
     private static final double DEFENSE_RADIUS =
             CombatPriorityPolicy.DEFENSE_RADIUS_RECENT_DAMAGE;
@@ -134,8 +134,14 @@ public class ClientAutoPlayManager {
     private Vec3 lockedAvoidDir = null;
     private int avoidLockTicksLeft = 0;
     private boolean needJumpAhead = false;
-    private int explorationTicks = 0;
-    private Vec3 explorationDir = new Vec3(1, 0, 0);
+    // Exploração com waypoint distante + memória de células
+    // visitadas (ExplorePolicy). Antes era direção aleatória
+    // girada sem destino: contra parede/água ele girava no lugar.
+    private final ExplorePolicy explorePolicy = new ExplorePolicy();
+    private Vec3 exploreAnchorPos = null;
+    private int exploreAnchorTick = 0;
+    private int lastExploreTick = -100;
+    private boolean exploring = false;
     private int targetStuckTicks = 0;
     private double lastTargetDistance = Double.MAX_VALUE;
     private int lastTargetId = -1;
@@ -429,16 +435,28 @@ public class ClientAutoPlayManager {
         boolean swimming = player.isInWater();
 
         Vec3 desiredDir;
-        if (defending || creeperThreat != null || swimming) {
+        exploring = false;
+        if (defending || creeperThreat != null
+                || (swimming && (brainState == BrainState.IDLE
+                        || brainState == BrainState.RECOVER
+                        || brainState == BrainState.EAT))) {
             desiredDir = computeDesiredDir(player);
         } else {
             desiredDir = switch (brainState) {
                 case IDLE, RECOVER, EAT -> null;
                 case RETURN_BASE -> directionToBase(player, mission);
                 case ESCAPE -> fleeDirection(player);
-                case EXPLORE -> hasNearbyThreat(player)
-                        ? computeDesiredDir(player)
-                        : explorationDirection(player);
+                case EXPLORE -> {
+                    if (hasNearbyThreat(player)) {
+                        yield computeDesiredDir(player);
+                    }
+                    // Sem alvo válido perto: waypoint distante e
+                    // anda até lá (inclusive nadando, se cair na
+                    // água). Alvo que aparecer interrompe: o
+                    // cérebro sai de EXPLORE no tick seguinte.
+                    exploring = true;
+                    yield explorationDirection(player, mission);
+                }
                 case HUNT, COMBAT -> computeDesiredDir(player);
             };
         }
@@ -842,14 +860,67 @@ public class ClientAutoPlayManager {
                 .isEmpty();
     }
 
-    private Vec3 explorationDirection(LocalPlayer player) {
-        if (--explorationTicks <= 0 || !TerrainScanner.evaluateStep(
-                player.level(), player.position(), explorationDir).walkable()) {
-            explorationTicks = EXPLORATION_TURN_TICKS;
-            double angle = Math.random() * 180.0 - 90.0;
-            explorationDir = TerrainScanner.rotateY(explorationDir, angle).normalize();
+    /**
+     * Direção para o waypoint de exploração atual, escolhendo um
+     * novo ao chegar, expirar ou travar sem progresso. O waypoint
+     * fica a 40–80 blocos, em célula pouco visitada e dentro da
+     * coleira da base — nada de girar no mesmo lugar.
+     */
+    private Vec3 explorationDirection(LocalPlayer player,
+                                      StrategistBridge.Mission mission) {
+        explorePolicy.tick(player.getX(), player.getZ());
+        // Travamento: andando há ~4s sem sair do lugar (parede,
+        // água, desnível) força waypoint novo em outra direção.
+        boolean stuck = false;
+        ExplorePolicy.Dir avoidDir = null;
+        if (tickCounter - lastExploreTick > 20
+                || exploreAnchorPos == null) {
+            exploreAnchorPos = player.position();
+            exploreAnchorTick = tickCounter;
+        } else if (player.position().distanceTo(exploreAnchorPos)
+                >= ExplorePolicy.STUCK_MIN_PROGRESS) {
+            exploreAnchorPos = player.position();
+            exploreAnchorTick = tickCounter;
+        } else if (tickCounter - exploreAnchorTick
+                >= ExplorePolicy.STUCK_WINDOW_TICKS) {
+            stuck = true;
+            avoidDir = explorePolicy.directionToWaypoint(
+                    player.getX(), player.getZ());
+            exploreAnchorPos = player.position();
+            exploreAnchorTick = tickCounter;
         }
-        return explorationDir;
+        lastExploreTick = tickCounter;
+
+        if (explorePolicy.needsNewWaypoint(
+                player.getX(), player.getZ(), stuck)) {
+            Vec3 base = baseTarget(mission);
+            for (int attempt = 0; attempt < 8; attempt++) {
+                ExplorePolicy.Waypoint wp = explorePolicy.chooseWaypoint(
+                        player.getX(), player.getZ(),
+                        base == null ? 0 : base.x,
+                        base == null ? 0 : base.z,
+                        base != null, avoidDir);
+                // Waypoint em cima de lava/fogo não serve: marca a
+                // célula como visitada e tenta outro rumo.
+                BlockPos wpPos = new BlockPos(
+                        (int) Math.floor(wp.x()),
+                        (int) Math.floor(player.getY()),
+                        (int) Math.floor(wp.z()));
+                if (!TerrainScanner.isLavaAt(player.level(), wpPos)
+                        && !TerrainScanner.isDamageBlock(
+                                player.level().getBlockState(wpPos))) {
+                    break;
+                }
+                for (int i = 0; i < 5; i++) {
+                    explorePolicy.markVisited(wp.x(), wp.z());
+                }
+            }
+            exploreAnchorPos = player.position();
+            exploreAnchorTick = tickCounter;
+        }
+        ExplorePolicy.Dir dir = explorePolicy.directionToWaypoint(
+                player.getX(), player.getZ());
+        return dir == null ? null : new Vec3(dir.dx(), 0, dir.dz());
     }
 
     private Vec3 pickMoveDir(LocalPlayer player, Vec3 desiredDir) {
@@ -858,6 +929,15 @@ public class ClientAutoPlayManager {
         if (desiredDir == null) {
             lockedAvoidDir = null;
             return null;
+        }
+
+        if (player.isInWater()) {
+            // Nadando: evaluateStep marca água como bloqueada e o
+            // desvio devolvia null — ele ficava boiando/girando.
+            // Segue reto para a margem/waypoint; o pulo segurado
+            // em applyMovement mantém ele na superfície.
+            lockedAvoidDir = null;
+            return desiredDir;
         }
 
         boolean defending = combatDecision
@@ -984,7 +1064,8 @@ public class ClientAutoPlayManager {
             boolean farAway = currentTarget != null
                     && (player.distanceToSqr(currentTarget) >= SPRINT_DISTANCE_SQR
                         || (defending && !nearTarget));
-            sprint = (farAway || retreating) && player.onGround()
+            sprint = (farAway || retreating || exploring)
+                    && player.onGround()
                     && !swimming && !needJumpAhead;
         }
 
@@ -1655,8 +1736,11 @@ public class ClientAutoPlayManager {
         clearShotLostTicks = 0;
         lockedAvoidDir = null;
         avoidLockTicksLeft = 0;
-        explorationTicks = 0;
-        explorationDir = new Vec3(1, 0, 0);
+        // Waypoint esquecido ao resetar; a memória de células
+        // visitadas fica na sessão para não reexplorar o mesmo.
+        explorePolicy.clearWaypoint();
+        exploreAnchorPos = null;
+        exploring = false;
         eating = false;
         previousCombatSlot = -1;
         camera.invalidate();

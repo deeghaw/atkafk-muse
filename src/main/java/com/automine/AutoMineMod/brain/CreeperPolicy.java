@@ -124,12 +124,16 @@ public final class CreeperPolicy {
         if (dist < SHOOT_EXIT_DIST) {
             return healthy ? Action.BACK_UP : Action.FLEE;
         }
+        if (!clearShot) {
+            // Atrás de parede não é alvo (pedido de 2026-12-15):
+            // ignora em vez de contornar o obstáculo atrás dele.
+            // A graça de poucos ticks por perda de LOS é do cliente.
+            return Action.NONE;
+        }
         if (dist <= SHOOT_BAND_MAX) {
-            // Na faixa (ou um pouco abaixo dela, ainda seguro):
-            // atira se enxerga; sem linha de tiro, aproxima para
-            // contornar o obstáculo em vez de fugir.
-            if (clearShot) return Action.SHOOT;
-            return healthy ? Action.APPROACH : Action.FLEE;
+            // Na faixa (ou um pouco abaixo dela, ainda seguro) e
+            // enxergando: atira.
+            return Action.SHOOT;
         }
         // Longe demais pra atirar: o erro antigo era fugir daqui.
         // Com vida ok, aproxima até a faixa; machucado, não caça.

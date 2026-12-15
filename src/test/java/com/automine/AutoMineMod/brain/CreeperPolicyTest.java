@@ -53,13 +53,17 @@ class CreeperPolicyTest {
         assertEquals(CreeperPolicy.Action.APPROACH,
                 decide(18.0, true, 16, 20f, true, false));
         assertEquals(CreeperPolicy.Action.APPROACH,
-                decide(20.0, true, 16, 20f, false, false));
+                decide(20.0, true, 16, 20f, true, false));
     }
 
     @Test
-    void semLinhaDeTiroNaFaixaAproximaParaContornar() {
-        assertEquals(CreeperPolicy.Action.APPROACH,
+    void semLinhaDeTiroIgnoraAtrasDeParede() {
+        // Pedido de 2026-12-15: atrás de parede não é alvo — nem
+        // na faixa, nem longe. Não contorna obstáculo atrás dele.
+        assertEquals(CreeperPolicy.Action.NONE,
                 decide(12.0, true, 16, 20f, false, false));
+        assertEquals(CreeperPolicy.Action.NONE,
+                decide(20.0, true, 16, 20f, false, false));
     }
 
     @Test

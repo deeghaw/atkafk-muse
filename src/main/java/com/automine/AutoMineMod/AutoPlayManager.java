@@ -68,9 +68,12 @@ public class AutoPlayManager {
     }
 
     private boolean isTargetValid(ServerPlayer player, LivingEntity target) {
+        // Manutenção também exige mesmo nível (caixa vertical de
+        // 1 bloco) e linha de visão: atrás de parede, solta.
         return target.isAlive()
                 && player.level().getEntity(target.getId()) != null
-                && Targeting.withinTargetRange(player, target);
+                && Targeting.withinTargetRange(player, target)
+                && player.hasLineOfSight(target);
     }
 
     private LivingEntity findBestTarget(ServerPlayer player) {
@@ -82,9 +85,10 @@ public class AutoPlayManager {
         LivingEntity best = null;
         double bestScore = Double.MAX_VALUE;
         for (LivingEntity e : list) {
+            // Sem linha de visão não é alvo (atrás de parede).
+            if (!player.hasLineOfSight(e)) continue;
             double d = player.distanceToSqr(e);
             double score = d;
-            if (!player.hasLineOfSight(e)) score += 4.0;
             if (Targeting.isCreeper(e)) score += Targeting.CREEPER_TARGET_PENALTY;
             if (score < bestScore) {
                 bestScore = score;

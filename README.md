@@ -73,6 +73,28 @@ janela de meio bloco, então ele só fugia, em zig-zag):
   blocos) sem arco, bate uma vez e escapa.
 - Estado do cérebro (ESCAPE/RECOVER/EAT) não bloqueia o tiro.
 
+## Prioridades de combate
+
+Decisão pura em `brain/CombatPriorityPolicy` (correção de
+2026-12-15: o bot ficava tão focado nos creepers que deixava outros
+monstros atacarem enquanto atirava de arco):
+
+1. **Creeper iminente** (menos de 3,5 blocos ou já inchando/aceso):
+   fuga passa na frente de tudo.
+2. **Defesa corpo a corpo**: monstro não-creeper dentro de 5 blocos
+   (6 se você acabou de tomar dano) interrompe o arco — cancela o
+   draw, troca para a arma e defende. Depois volta ao creeper.
+3. **Creeper** na faixa de tiro, sem ninguém colado: atira.
+4. **Caça** comum.
+
+E alvo só vale se estiver **no mesmo nível** (no máximo 1 bloco de
+diferença de altura) e **visível**: atrás de parede ou em cima do
+morro/no fundo do buraco é ignorado, na seleção e na manutenção —
+perdeu a linha de visão por mais de ~0,5s, solta o alvo sem
+blacklist. Única exceção de parede: mob já colado dentro do alcance
+de ataque continua sendo defendido mesmo sem LOS perfeita, porque
+ele já está batendo.
+
 ## Descarte de inúteis
 
 Sem ameaça por perto, sem comer e sem arco puxado, o bot joga fora do
@@ -155,6 +177,7 @@ src/main/java/com/automine/AutoMineMod/
 ├── AutoPlayManager.java      (idle do servidor, desligado por padrão)
 ├── brain/
 │   ├── BrainState.java       (estados do cérebro)
+│   ├── CombatPriorityPolicy.java (defesa x creeper x caça, decisão pura)
 │   ├── CreeperPolicy.java    (atirar/fugir/cutucar, decisão pura)
 │   ├── JunkPolicy.java       (inúteis descartáveis, decisão pura)
 │   ├── MissionGoal.java      (objetivo do estrategista)

@@ -16,7 +16,12 @@ import net.minecraft.world.phys.Vec3;
 
 public final class Targeting {
     public static final double TARGET_RADIUS_HORIZONTAL = 48.0;
-    public static final double TARGET_RANGE_VERTICAL = 6.0;
+    /**
+     * Diferença de nível máxima de um alvo (pedido de Rodrigo em
+     * 2026-12-15): mais de 1 bloco acima/abaixo é ignorado — nada
+     * de perseguir mob em cima do morro ou no fundo do buraco.
+     */
+    public static final double TARGET_RANGE_VERTICAL = 1.0;
     public static final double CREEPER_FLEE_RADIUS = 10.0;
     public static final double CREEPER_SAFE_DISTANCE = 8.0;
     public static final double CREEPER_TARGET_PENALTY = 100000.0;
@@ -61,11 +66,22 @@ public final class Targeting {
     }
 
     public static Creeper findNearestCreeper(LivingEntity viewer, double radius) {
+        return findNearestCreeper(viewer, radius, e -> true);
+    }
+
+    /**
+     * Creeper mais próximo que passe no filtro (nível/linha de
+     * visão). Filtrar aqui evita que um creeper atrás de parede
+     * esconda outro visível um pouco mais longe.
+     */
+    public static Creeper findNearestCreeper(LivingEntity viewer, double radius,
+                                             java.util.function.Predicate<LivingEntity> filter) {
         Creeper nearest = null;
         double nearestDist = Double.MAX_VALUE;
         for (LivingEntity e : viewer.level().getEntitiesOfClass(LivingEntity.class,
                 viewer.getBoundingBox().inflate(radius),
-                e -> e != viewer && e.isAlive() && e instanceof Creeper)) {
+                e -> e != viewer && e.isAlive() && e instanceof Creeper
+                        && filter.test(e))) {
             double d = viewer.distanceToSqr(e);
             if (d < nearestDist) {
                 nearestDist = d;

@@ -90,6 +90,7 @@ public class ClientAutoPlayManager {
     private int bowTicks = 0;
     private int bowDrawVerify = 0;
     private boolean shootStance = false;
+    private CreeperPolicy.Action creeperAction = CreeperPolicy.Action.NONE;
     private boolean urgentEscape = false;
     private int weaponSwapGrace = 0;
     private int forceEscapeTicks = 0;
@@ -189,6 +190,7 @@ public class ClientAutoPlayManager {
             creeperDist = Double.MAX_VALUE;
         }
         if (creeperThreat == null) {
+            creeperAction = CreeperPolicy.Action.NONE;
             lockedFleeDir = null;
             fleeLockTicksLeft = 0;
             fleeLockCreeperId = -1;
@@ -259,14 +261,27 @@ public class ClientAutoPlayManager {
         }
         boolean alreadyShooting = (shootStance || usingBow)
                 && clearShotLostTicks <= 10;
-        CreeperPolicy.Action creeperAction = creeperThreat == null
+        creeperAction = creeperThreat == null
                 ? CreeperPolicy.Action.NONE
-                : CreeperPolicy.decide(creeperDist, bowReady, clearShot,
-                        alreadyShooting);
+                : CreeperPolicy.decide(creeperDist, bowReady,
+                        lastInput == null ? 0 : lastInput.arrows(),
+                        player.getHealth(), clearShot, alreadyShooting);
         // Postura travada pela política (histerese): não cai durante
-        // o cooldown entre flechas nem alterna com a fuga.
-        shootStance = creeperAction == CreeperPolicy.Action.SHOOT
-                && !urgentEscape;
+        // o cooldown entre flechas nem alterna com a fuga. Recuo
+        // bloqueado com linha de tiro vira tiro de emergência.
+        // Missão pacífica (parado/voltar) não caça creeper longe:
+        // só se defende se ele entrar na faixa. Sem missão ou em
+        // caça/exploração, aproxima e atira.
+        if (creeperAction == CreeperPolicy.Action.APPROACH
+                && mission != null
+                && (mission.goal() == MissionGoal.IDLE
+                    || mission.goal() == MissionGoal.RETURN_BASE)) {
+            creeperAction = CreeperPolicy.Action.NONE;
+        }
+        shootStance = !urgentEscape
+                && (creeperAction == CreeperPolicy.Action.SHOOT
+                    || (creeperAction == CreeperPolicy.Action.BACK_UP
+                        && creeperFleeBlocked && clearShot));
 
         if (isFallingDangerously(player)) {
             releaseAllKeys(client);
@@ -515,9 +530,19 @@ public class ClientAutoPlayManager {
         if (recoveryDir != null && recoveryTicks > 0) return recoveryDir;
 
         if (creeperThreat != null) {
-            // Atirando: parado. Sem arco ou perto demais: fuga em
-            // direção travada (nada de ir ao encontro nem zig-zag).
-            if (shootStance) return null;
+            // Caça ativa com arco: aproxima até a faixa de tiro
+            // (10–14), para e atira; perto demais, recuo curto só
+            // até voltar à faixa. Fuga longa só sem arco/flechas
+            // ou com vida baixa. Direções travadas: sem zig-zag.
+            if (shootStance
+                    || creeperAction == CreeperPolicy.Action.NONE) {
+                return null;
+            }
+            if (creeperAction == CreeperPolicy.Action.APPROACH) {
+                Vec3 to = creeperThreat.position().subtract(player.position());
+                if (to.horizontalDistanceSqr() <= 1.0E-4) return null;
+                return new Vec3(to.x, 0, to.z).normalize();
+            }
             return lockedFleeDirection(player);
         }
 
@@ -592,6 +617,8 @@ public class ClientAutoPlayManager {
                 || (lastInput != null && SurvivalPolicy.shouldEat(lastInput));
         if (!wantsEat
             || shootStance || usingBow || urgentEscape
+            || creeperAction == CreeperPolicy.Action.APPROACH
+            || creeperAction == CreeperPolicy.Action.BACK_UP
             || (creeperThreat != null
                 && player.distanceTo(creeperThreat) < CREEPER_FLEE_DISTANCE)) return false;
         int slot = bestFoodSlot(player);
@@ -681,9 +708,11 @@ public class ClientAutoPlayManager {
             ? TerrainScanner.MAX_CONTROLLED_DESCENT : TerrainScanner.MAX_SAFE_DROP;
         double margin = TerrainScanner.HAZARD_MARGIN;
 
-        if (creeperThreat != null) {
-            // desiredDir já é a fuga travada; não recalcular lado a
-            // cada tick (era a fonte do zig-zag).
+        if (creeperThreat != null
+                && creeperAction != CreeperPolicy.Action.APPROACH) {
+            // desiredDir já é a fuga/recuo travado; não recalcular
+            // lado a cada tick (era a fonte do zig-zag). Na
+            // aproximação, cai no desvio de terreno com trava abaixo.
             StepResult step = TerrainScanner.evaluateStep(
                     player.level(), player.position(), desiredDir,
                     TerrainScanner.MAX_CONTROLLED_DESCENT);
@@ -769,7 +798,14 @@ public class ClientAutoPlayManager {
                 back = moveDir != null;
             } else {
                 fwd = moveDir != null;
-                sprint = fwd && player.onGround() && !swimming;
+                // Aproximando: sprint só de longe, para não passar
+                // da faixa de tiro; recuo/fuga sempre sprint.
+                boolean approachSprint = creeperAction
+                        != CreeperPolicy.Action.APPROACH
+                        || player.distanceTo(creeperThreat)
+                                > CreeperPolicy.SHOOT_BAND_MAX + 2.0;
+                sprint = fwd && approachSprint && player.onGround()
+                        && !swimming && !needJumpAhead;
             }
         } else if (moveDir != null) {
             boolean nearTarget = currentTarget != null
@@ -852,7 +888,8 @@ public class ClientAutoPlayManager {
             responsiveness = FAST_SMOOTHING;
             maxYaw = MAX_YAW_SPEED_FAST;
         } else if (creeperThreat != null) {
-            boolean faceAway = !shootStance && !usingBow;
+            boolean faceAway = !shootStance && !usingBow
+                    && creeperAction != CreeperPolicy.Action.NONE;
             Vec3 to;
             if (faceAway) {
                 to = moveDir != null
@@ -1315,6 +1352,7 @@ public class ClientAutoPlayManager {
         bowTicks = 0;
         bowDrawVerify = 0;
         shootStance = false;
+        creeperAction = CreeperPolicy.Action.NONE;
         urgentEscape = false;
         weaponSwapGrace = 0;
         forceEscapeTicks = 0;

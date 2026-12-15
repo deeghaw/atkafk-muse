@@ -55,16 +55,22 @@ Decisão pura em `brain/CreeperPolicy` (correção de 2026-12-15; antes o
 creeper só era detectado até 10 blocos e o tiro só começava aos 9,5 —
 janela de meio bloco, então ele só fugia, em zig-zag):
 
-- Com arco + flechas, detecta creeper até **20 blocos**; a partir de
-  **7,5 blocos** com linha de tiro livre, **para, mira e atira**,
-  repetindo até matar. A postura tem histerese (só abandona se o
-  creeper fechar para menos de 6 blocos) e atravessa o cooldown entre
-  flechas, sem alternar fugir/atirar.
-- Perto demais ou sem linha de tiro: **fuga em direção travada** por
-  ~1,5s (só recalcula se bloquear ou o creeper mudar de lado), com
-  sprint — nada de zig-zag.
-- Sem arco/flechas: foge em linha reta; se o creeper colar (≤3
-  blocos), bate uma vez e escapa.
+- Com arco + flechas e vida ok, ele **caça** o creeper: detecta até
+  **20 blocos**, **aproxima** até a faixa de tiro confortável
+  (**10–14 blocos**), para, mira e atira repetindo até matar. A faixa
+  tem histerese (já atirando, continua entre 7 e 15,5 blocos) e
+  atravessa o cooldown entre flechas, sem alternar estados a cada
+  tick. (Correção da v2.0.2: antes, longe demais ele só fugia —
+  a safezone ultrapassava o range de tiro e nem o creeper
+  perseguia, nem o bot atirava.)
+- Se o creeper fechar para menos de 7 blocos, **recuo curto** em
+  direção travada só até voltar à faixa — não fuga pra longe.
+  Sem linha de tiro na faixa, aproxima para contornar o obstáculo.
+- Missão pacífica (`IDLE`/`RETURN_BASE`) não caça creeper longe:
+  só se defende se ele entrar na faixa.
+- Sem arco/flechas ou com vida baixa: **fuga em direção travada**
+  por ~1,5s com sprint — nada de zig-zag. Se o creeper colar (≤3
+  blocos) sem arco, bate uma vez e escapa.
 - Estado do cérebro (ESCAPE/RECOVER/EAT) não bloqueia o tiro.
 
 ## Descarte de inúteis

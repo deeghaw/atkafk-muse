@@ -151,9 +151,25 @@ A cada ~20 ticks o cliente escreve `config/automine-state.json`:
   "threatCount": 1, "nearestThreatDist": 11.2,
   "state": "HUNT",
   "mission": "HUNT",
-  "distanceToBase": 42.0
+  "distanceToBase": 42.0,
+  "creeperCount": 2, "nearestCreeperDist": 6.3,
+  "lockedTargetDist": 11.0, "lockedTargetId": 42,
+  "creeperAction": "KITE",
+  "exploreWaypointDist": 54.2,
+  "exploreWaypointDx": 38.0, "exploreWaypointDz": -38.0,
+  "visitedCells": 17,
+  "stuckTicks": 0, "stuckEvents": 3,
+  "exploreNoProgressTicks": -1
 }
 ```
+
+Os campos depois de `distanceToBase` são telemetria (v2.0.6, só
+leitura, sem mudar comportamento): creepers detectados e distância
+do mais perto/do alvo travado (`-1` = nenhum), ação anti-creeper
+vigente, waypoint de exploração ativo (distância e `dx`/`dz`;
+`-1`/`null` sem waypoint), células visitadas na sessão e contadores
+de travamento (`exploreNoProgressTicks` só vale explorando; `-1`
+fora disso). Painel antigo ignora os campos novos.
 
 E relê a missão opcional de `config/automine-mission.json`:
 

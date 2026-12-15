@@ -492,6 +492,14 @@ public class ClientAutoPlayManager {
         dropJunkIfSafe(client, player, scan);
 
         if (tickCounter % 20 == 0) {
+            // Telemetria v2.0.6: só leitura do estado interno
+            // (creepers detectados/alvo travado, waypoint, células
+            // visitadas, travamento) para o painel/caixa-preta
+            // diagnosticarem o próximo teste. Nada aqui decide.
+            double nearestCreeperDist = creeperEntities.stream()
+                    .mapToDouble(player::distanceTo)
+                    .min().orElse(-1);
+            ExplorePolicy.Waypoint waypoint = explorePolicy.waypoint();
             bridge.publish(new StrategistBridge.Snapshot(
                     player.getX(), player.getY(), player.getZ(),
                     player.getHealth(), player.getMaxHealth(),
@@ -503,7 +511,22 @@ public class ClientAutoPlayManager {
                             : player.distanceTo(scan.nearest()),
                     brainState,
                     mission == null ? null : mission.goal(),
-                    lastInput.distanceToBase()));
+                    lastInput.distanceToBase(),
+                    creeperEntities.size(), nearestCreeperDist,
+                    creeperThreat == null ? -1
+                            : player.distanceTo(creeperThreat),
+                    creeperThreat == null ? -1 : lockedCreeperId,
+                    creeperAction.name(),
+                    explorePolicy.distanceToWaypoint(
+                            player.getX(), player.getZ()),
+                    waypoint == null ? null
+                            : waypoint.x() - player.getX(),
+                    waypoint == null ? null
+                            : waypoint.z() - player.getZ(),
+                    explorePolicy.visitedCellCount(),
+                    stuckTicks, stuckEvents,
+                    exploring
+                            ? tickCounter - exploreAnchorTick : -1));
         }
     }
 

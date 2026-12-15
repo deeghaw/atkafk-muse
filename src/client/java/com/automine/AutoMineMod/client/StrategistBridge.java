@@ -41,6 +41,17 @@ public final class StrategistBridge {
         }
     }
 
+    /**
+     * Retrato publicado. Os campos de telemetria (v2.0.6) são só
+     * leitura do estado interno, para diagnosticar relatos de teste
+     * ("fica em modo fuga com 2 creepers", "gira no mesmo local")
+     * sem adivinhar pelo código: quantos creepers foram detectados,
+     * a distância do mais perto e do alvo travado, a ação
+     * anti-creeper vigente, o waypoint de exploração ativo
+     * (distância e dx/dz; null/-1 sem waypoint), o tamanho da
+     * memória de células visitadas e os contadores de travamento.
+     * Painel antigo ignora os campos novos.
+     */
     public record Snapshot(
             double x, double y, double z,
             float health, float maxHealth,
@@ -48,7 +59,15 @@ public final class StrategistBridge {
             int arrows, int foodItems,
             int threatCount, double nearestThreatDist,
             BrainState state, MissionGoal mission,
-            double distanceToBase) {
+            double distanceToBase,
+            int creeperCount, double nearestCreeperDist,
+            double lockedTargetDist, int lockedTargetId,
+            String creeperAction,
+            double exploreWaypointDist,
+            Double exploreWaypointDx, Double exploreWaypointDz,
+            int visitedCells,
+            int stuckTicks, int stuckEvents,
+            int exploreNoProgressTicks) {
     }
 
     private static final Pattern GOAL_PATTERN =
@@ -151,12 +170,34 @@ public final class StrategistBridge {
                 + "  \"state\": \"" + s.state().name() + "\",\n"
                 + "  \"mission\": " + (s.mission() == null
                         ? "null" : "\"" + s.mission().name() + "\"") + ",\n"
-                + "  \"distanceToBase\": " + round(s.distanceToBase()) + "\n"
+                + "  \"distanceToBase\": " + round(s.distanceToBase()) + ",\n"
+                + "  \"creeperCount\": " + s.creeperCount() + ",\n"
+                + "  \"nearestCreeperDist\": "
+                + round(s.nearestCreeperDist()) + ",\n"
+                + "  \"lockedTargetDist\": "
+                + round(s.lockedTargetDist()) + ",\n"
+                + "  \"lockedTargetId\": " + s.lockedTargetId() + ",\n"
+                + "  \"creeperAction\": \"" + s.creeperAction() + "\",\n"
+                + "  \"exploreWaypointDist\": "
+                + round(s.exploreWaypointDist()) + ",\n"
+                + "  \"exploreWaypointDx\": "
+                + roundNullable(s.exploreWaypointDx()) + ",\n"
+                + "  \"exploreWaypointDz\": "
+                + roundNullable(s.exploreWaypointDz()) + ",\n"
+                + "  \"visitedCells\": " + s.visitedCells() + ",\n"
+                + "  \"stuckTicks\": " + s.stuckTicks() + ",\n"
+                + "  \"stuckEvents\": " + s.stuckEvents() + ",\n"
+                + "  \"exploreNoProgressTicks\": "
+                + s.exploreNoProgressTicks() + "\n"
                 + "}\n";
     }
 
     private static String round(double v) {
         if (v < 0 && v == -1.0) return "-1";
         return String.valueOf(Math.round(v * 10.0) / 10.0);
+    }
+
+    private static String roundNullable(Double v) {
+        return v == null ? "null" : round(v);
     }
 }

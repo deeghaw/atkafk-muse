@@ -74,6 +74,11 @@ public final class ExplorePolicy {
         return visitedCells.getOrDefault(cellKey(x, z), 0);
     }
 
+    /** Quantas células distintas já foram visitadas (telemetria). */
+    public int visitedCellCount() {
+        return visitedCells.size();
+    }
+
     public Waypoint waypoint() {
         return waypoint;
     }

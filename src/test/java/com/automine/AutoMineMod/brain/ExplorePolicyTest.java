@@ -124,4 +124,18 @@ class ExplorePolicyTest {
         assertEquals(2, p.visitsAt(8, 8));
         assertEquals(0, p.visitsAt(100, 100));
     }
+
+    @Test
+    void telemetriaContaCelulasDistintasVisitadas() {
+        // visitedCells do JSON de estado: células distintas, não
+        // passagens — revisitar a mesma célula não infla o número.
+        ExplorePolicy p = policy(5);
+        assertEquals(0, p.visitedCellCount());
+        p.tick(8, 8);
+        p.tick(9, 8); // mesma célula
+        assertEquals(1, p.visitedCellCount());
+        p.tick(100, 100); // célula nova
+        p.markVisited(-40, 8); // outra, via marcação direta
+        assertEquals(3, p.visitedCellCount());
+    }
 }
